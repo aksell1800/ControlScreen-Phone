@@ -100,7 +100,7 @@ class ServerService : Service() {
         val sc = minOf(1f, 720f / minOf(r.x, r.y))
         w = (r.x * sc).toInt(); h = (r.y * sc).toInt()
         val old = reader
-        reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2).also { it.setOnImageAvailableListener(::onImage, Handler(ht!!.looper)) }
+        reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2).also { it.setOnImageAvailableListener({ onImage(it) }, Handler(ht!!.looper)) }
         val dpi = resources.displayMetrics.densityDpi
         if (display == null) display = projection!!.createVirtualDisplay("rc", w, h, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
