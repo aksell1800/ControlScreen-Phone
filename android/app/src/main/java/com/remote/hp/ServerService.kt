@@ -9,25 +9,31 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.graphics.Point
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.*
 import android.view.Display
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
+import fi.iki.elonen.NanoHTTPD.newChunkedResponse
 import fi.iki.elonen.NanoHTTPD.newFixedLengthResponse
 import fi.iki.elonen.NanoWSD
 import fi.iki.elonen.NanoWSD.WebSocket
@@ -36,7 +42,9 @@ import fi.iki.elonen.NanoWSD.WebSocketFrame.CloseCode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
@@ -51,7 +59,12 @@ object Logs {
 // ID unik perangkat ini, dibuat sekali per proses.
 private val DEVICE_ID: String = (100000000..999999999).random().toString()
 
-// Menangkap live camera (Camera2) sebagai aliran JPEG, dipakai hanya saat ada yang menonton tab Live Cam.
+// Hanya sumber yang boleh memanggil API sensitif (galeri, file) dari halaman web: alamat jaringan lokal.
+private val LAN_ORIGIN = Regex("""^http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(:\d+)?$""")
+private val SENSITIVE = setOf("/api/gallery", "/api/thumb", "/api/media", "/api/files", "/api/download")
+
+// Menangkap live camera (Camera2) dalam format YUV lalu mengompres ke JPEG di sini.
+// Jauh lebih ringan dibanding meminta JPEG langsung dari sensor, jadi gambar lebih lancar.
 private class CameraCapturer(private val ctx: android.content.Context, private val onFrame: (ByteArray) -> Unit) {
     private val cm = ctx.getSystemService(CameraManager::class.java)
     private var device: CameraDevice? = null
@@ -60,28 +73,23 @@ private class CameraCapturer(private val ctx: android.content.Context, private v
     private var ht: HandlerThread? = null
     @Volatile var active = false
     private var lastSent = 0L
+    private var nv21 = ByteArray(0)
+    private val out = ByteArrayOutputStream(1 shl 16)
 
     fun start() {
-        if (active || ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (!active) Logs.add("Izin kamera belum diberikan"); return
-        }
+        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { Logs.add("Izin kamera belum diberikan"); return }
         ht = HandlerThread("cam").also { it.start() }
         val handler = Handler(ht!!.looper)
         val ids = cm.cameraIdList
         val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK } ?: ids.firstOrNull()
         if (id == null) { Logs.add("Kamera tidak ditemukan"); return }
-        reader = ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2).also {
-            it.setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                try {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastSent < 300) return@setOnImageAvailableListener
-                    lastSent = now
-                    val buf = img.planes[0].buffer
-                    val bytes = ByteArray(buf.remaining()); buf.get(bytes)
-                    onFrame(bytes)
-                } finally { img.close() }
-            }, handler)
+        val sizes = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
+        val size = sizes?.filter { it.width <= 960 && it.height <= 720 }?.maxByOrNull { it.width * it.height }
+            ?: sizes?.minByOrNull { it.width * it.height }
+        if (size == null) { Logs.add("Ukuran kamera tidak tersedia"); return }
+        nv21 = ByteArray(size.width * size.height * 3 / 2)
+        reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).also {
+            it.setOnImageAvailableListener({ r -> onImage(r) }, handler)
         }
         try {
             cm.openCamera(id, object : CameraDevice.StateCallback() {
@@ -93,7 +101,10 @@ private class CameraCapturer(private val ctx: android.content.Context, private v
                             override fun onConfigured(s: CameraCaptureSession) {
                                 try {
                                     session = s
-                                    val req = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface) }
+                                    val req = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                        addTarget(surface)
+                                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                    }
                                     s.setRepeatingRequest(req.build(), null, handler)
                                     active = true
                                 } catch (e: Exception) { Logs.add("Gagal mulai kamera: ${e.message}") }
@@ -106,6 +117,37 @@ private class CameraCapturer(private val ctx: android.content.Context, private v
                 override fun onError(d: CameraDevice, e: Int) { d.close(); Logs.add("Error kamera: $e") }
             }, handler)
         } catch (e: SecurityException) { Logs.add("Izin kamera ditolak") }
+    }
+
+    private fun onImage(r: ImageReader) {
+        val img = r.acquireLatestImage() ?: return
+        try {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSent < 50) return
+            lastSent = now
+            val w = img.width; val h = img.height
+            toNv21(img)
+            out.reset()
+            YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), 55, out)
+            onFrame(out.toByteArray())
+        } catch (e: Exception) { Logs.add("Frame kamera gagal: ${e.message}") }
+        finally { img.close() }
+    }
+
+    private fun toNv21(img: Image) {
+        val w = img.width; val h = img.height
+        val yp = img.planes[0]; val up = img.planes[1]; val vp = img.planes[2]
+        val yb = yp.buffer; val ub = up.buffer; val vb = vp.buffer
+        var pos = 0
+        if (yp.rowStride == w) { yb.position(0); yb.get(nv21, 0, w * h); pos = w * h }
+        else for (r in 0 until h) { yb.position(r * yp.rowStride); yb.get(nv21, pos, w); pos += w }
+        for (r in 0 until h / 2) {
+            var ui = r * up.rowStride; var vi = r * vp.rowStride
+            for (c in 0 until w / 2) {
+                nv21[pos++] = vb.get(vi); nv21[pos++] = ub.get(ui)
+                ui += up.pixelStride; vi += vp.pixelStride
+            }
+        }
     }
 
     fun stop() {
@@ -153,14 +195,31 @@ class ServerService : Service() {
     private var camCap: CameraCapturer? = null
     @Volatile private var lastCam: ByteArray? = null
 
+    private val camLock = Object()
+    @Volatile private var camLatest: ByteArray? = null
+    private var camSender: Thread? = null
+
+    // Kamera hanya menyala saat ada yang menonton. Frame dikirim lewat thread sendiri
+    // dengan pola "hanya frame terbaru" supaya klien lambat tidak membuat antrean dan lag.
     private fun ensureCamStarted() {
-        if (camCap?.active == true) return
+        if (camCap != null) return
+        camSender = Thread {
+            try {
+                while (true) {
+                    val f: ByteArray
+                    synchronized(camLock) { while (camLatest == null) camLock.wait(); f = camLatest!!; camLatest = null }
+                    for (c in camClients) try { c.send(f) } catch (e: Exception) { camClients.remove(c) }
+                }
+            } catch (_: InterruptedException) {}
+        }.also { it.start() }
         camCap = CameraCapturer(this) { jpg ->
             lastCam = jpg
-            for (c in camClients) try { c.send(jpg) } catch (e: Exception) { camClients.remove(c) }
+            synchronized(camLock) { camLatest = jpg; camLock.notify() }
         }.also { it.start() }
     }
-    private fun maybeStopCam() { if (camClients.isEmpty()) { camCap?.stop(); camCap = null; lastCam = null } }
+    private fun maybeStopCam() {
+        if (camClients.isEmpty()) { camCap?.stop(); camCap = null; lastCam = null; camSender?.interrupt(); camSender = null; camLatest = null }
+    }
 
     // ---- GPS (lokal: hanya membaca lokasi perangkat tempat layanan ini berjalan) ----
     private var locMgr: LocationManager? = null
@@ -327,6 +386,34 @@ class ServerService : Service() {
         return JSONArray().apply { list.forEach { put(JSONObject().put("n", it.first).put("p", it.second)) } }.toString()
     }
 
+    private fun qi(s: IHTTPSession, k: String, d: Int) = s.parameters[k]?.firstOrNull()?.toIntOrNull() ?: d
+    private fun ql(s: IHTTPSession, k: String) = s.parameters[k]?.firstOrNull()?.toLongOrNull() ?: -1L
+    private fun notFound(): Response = newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
+
+    private fun mediaResp(s: IHTTPSession): Response {
+        val m = Api.media(this, ql(s, "id")) ?: return notFound()
+        val st = contentResolver.openInputStream(m.first) ?: return notFound()
+        val r = if (m.third > 0) newFixedLengthResponse(Status.OK, m.second, st, m.third) else newChunkedResponse(Status.OK, m.second, st)
+        if (s.parameters["dl"] != null) r.addHeader("Content-Disposition", "attachment")
+        return r
+    }
+
+    private fun downloadResp(s: IHTTPSession): Response {
+        val f = Api.resolve(s.parameters["path"]?.firstOrNull())?.takeIf { it.isFile } ?: return notFound()
+        return try {
+            val r = newFixedLengthResponse(Status.OK, "application/octet-stream", FileInputStream(f), f.length())
+            r.addHeader("Content-Disposition", "attachment; filename*=UTF-8''" + Uri.encode(f.name))
+            r
+        } catch (e: Exception) { newFixedLengthResponse(Status.FORBIDDEN, "text/plain", "File tidak bisa dibaca") }
+    }
+
+    private fun openResp(s: IHTTPSession): Response {
+        val pkg = s.parameters["pkg"]?.firstOrNull() ?: return notFound()
+        val ok = ControlService.instance != null
+        if (ok) main.post { try { ControlService.instance?.run(JSONObject().put("a", "open").put("pkg", pkg)) } catch (_: Exception) {} }
+        return newFixedLengthResponse(Status.OK, "application/json", """{"ok":$ok}""")
+    }
+
     inner class Srv : NanoWSD(PORT) {
         override fun serveHttp(s: IHTTPSession): Response {
             val prefs = getSharedPreferences("c", 0)
@@ -334,13 +421,23 @@ class ServerService : Service() {
             val resp = when {
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
+                s.uri in SENSITIVE && !prefs.getBoolean("pwOn", true) -> newFixedLengthResponse(Status.FORBIDDEN, "text/plain", "Aktifkan password untuk fitur ini")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
                 s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
                 s.uri == "/api/gps" -> newFixedLengthResponse(Status.OK, "application/json", gpsJson())
+                s.uri == "/api/info" -> newFixedLengthResponse(Status.OK, "application/json", Api.info(this@ServerService))
+                s.uri == "/api/torch" -> newFixedLengthResponse(Status.OK, "application/json", Api.torch(this@ServerService, s.parameters["on"]?.firstOrNull()))
+                s.uri == "/api/open" -> openResp(s)
+                s.uri == "/api/gallery" -> newFixedLengthResponse(Status.OK, "application/json", Api.gallery(this@ServerService, qi(s, "offset", 0), qi(s, "limit", 60).coerceIn(1, 200)))
+                s.uri == "/api/thumb" -> Api.thumb(this@ServerService, ql(s, "id"))?.let { newFixedLengthResponse(Status.OK, "image/jpeg", ByteArrayInputStream(it), it.size.toLong()) } ?: notFound()
+                s.uri == "/api/media" -> mediaResp(s)
+                s.uri == "/api/files" -> newFixedLengthResponse(Status.OK, "application/json", Api.files(s.parameters["path"]?.firstOrNull()))
+                s.uri == "/api/download" -> downloadResp(s)
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
             // Izinkan halaman dari HP lain (daftar perangkat) memanggil API HP ini.
-            resp.addHeader("Access-Control-Allow-Origin", "*")
+            val origin = s.headers["origin"]
+            if (origin != null && LAN_ORIGIN.matches(origin)) { resp.addHeader("Access-Control-Allow-Origin", origin); resp.addHeader("Vary", "Origin") }
             return resp
         }
         override fun openWebSocket(h: IHTTPSession): WebSocket = Ws(h)
@@ -353,7 +450,7 @@ class ServerService : Service() {
             if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
             if (mode == "cam") {
                 camClients.add(this); ensureCamStarted(); Logs.add("Klien live cam terhubung (${camClients.size})")
-                try { lastCam?.let { send(it) } } catch (_: IOException) {}
+                try { send("""{"t":"cam","rot":${Api.camRot(this@ServerService)}}"""); lastCam?.let { send(it) } } catch (_: IOException) {}
             } else {
                 clients.add(this); Logs.add("Klien layar terhubung (${clients.size})")
                 try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
@@ -374,7 +471,7 @@ class ServerService : Service() {
     override fun onDestroy() {
         running = false
         stopDiscovery(); stopLocation()
-        camCap?.stop(); camCap = null
+        camCap?.stop(); camCap = null; camSender?.interrupt()
         sender?.interrupt(); srv?.stop()
         display?.release(); reader?.close(); projection?.stop(); ht?.quitSafely()
         wake?.let { if (it.isHeld) it.release() }

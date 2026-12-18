@@ -32,6 +32,7 @@ class MainActivity : Activity() {
         status = TextView(this).apply { textSize = 18f }; add(status)
         run = Button(this).apply { text = "Jalankan Layanan"; setOnClickListener { starting = true; next() } }; add(run)
         stop = Button(this).apply { text = "Matikan Layanan"; setOnClickListener { stopService(Intent(this@MainActivity, ServerService::class.java)); refresh() } }; add(stop)
+        add(Button(this).apply { text = "Izin tambahan (kamera, lokasi, galeri, file)"; setOnClickListener { askExtra() } })
         link = TextView(this).apply {
             textSize = 16f; setPadding(0, 24, 0, 24)
             setOnClickListener {
@@ -107,10 +108,6 @@ class MainActivity : Activity() {
         when {
             Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED ->
                 requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
-            checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ->
-                requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 3)
-            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED ->
-                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 4)
             !pm.isIgnoringBatteryOptimizations(packageName) ->
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             !Settings.canDrawOverlays(this) -> {
@@ -127,7 +124,22 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onRequestPermissionsResult(r: Int, perms: Array<out String>, res: IntArray) { next() }
+    // Izin opsional untuk Live Cam, GPS, Galeri, dan File Manager. Jika ditolak, Jalankan Layanan tetap jalan.
+    private fun askExtra() {
+        val want = mutableListOf(android.Manifest.permission.CAMERA, android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) { want.add("android.permission.READ_MEDIA_IMAGES"); want.add("android.permission.READ_MEDIA_VIDEO") }
+        else want.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        val need = want.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 5) else allFiles()
+    }
+
+    private fun allFiles() {
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager())
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+        else Toast.makeText(this, "Izin tambahan sudah lengkap", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onRequestPermissionsResult(r: Int, perms: Array<out String>, res: IntArray) { if (r == 5) allFiles() else next() }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
