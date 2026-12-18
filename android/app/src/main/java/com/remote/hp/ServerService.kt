@@ -38,12 +38,14 @@ object Logs {
     fun add(s: String) { synchronized(lines) { lines.add(s); if (lines.size > 200) lines.removeAt(0) }; listener?.invoke(s) }
 }
 
+// ID unik perangkat ini, dibuat sekali per proses.
+private val DEVICE_ID: String = (100000000..999999999).random().toString()
+
 class ServerService : Service() {
     companion object {
         @Volatile var running = false
         const val PORT = 8080
         const val DISCOVERY_PORT = 47800
-        val deviceId: String by lazy { (100000000..999999999).random().toString() }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -118,7 +120,7 @@ class ServerService : Service() {
             try {
                 val s = DatagramSocket(null)
                 s.reuseAddress = true
-                s.broadcastEnabled = true
+                s.broadcast = true
                 s.bind(InetSocketAddress(DISCOVERY_PORT))
                 discSocket = s
                 val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager
@@ -126,7 +128,7 @@ class ServerService : Service() {
                 val announce = Thread {
                     while (discRun) {
                         try {
-                            val msg = JSONObject().put("id", deviceId).put("name", myName()).put("port", PORT).toString().toByteArray()
+                            val msg = JSONObject().put("id", DEVICE_ID).put("name", myName()).put("port", PORT).toString().toByteArray()
                             s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT))
                         } catch (_: Exception) {}
                         try { Thread.sleep(2500) } catch (_: InterruptedException) { return@Thread }
@@ -139,7 +141,7 @@ class ServerService : Service() {
                         s.receive(p)
                         val j = JSONObject(String(p.data, 0, p.length))
                         val id = j.optString("id")
-                        if (id.isNotEmpty() && id != deviceId)
+                        if (id.isNotEmpty() && id != DEVICE_ID)
                             peers[id] = Triple(j.optString("name", "HP"), p.address.hostAddress ?: "", SystemClock.elapsedRealtime())
                     } catch (e: Exception) { if (discRun) Logs.add("Deteksi perangkat berhenti sementara: ${e.message}") }
                 }
@@ -152,7 +154,7 @@ class ServerService : Service() {
 
     private fun devicesJson(): String {
         val now = SystemClock.elapsedRealtime()
-        val arr = JSONArray().put(JSONObject().put("id", deviceId).put("name", myName() + " (ini)").put("ip", selfIp() ?: "").put("port", PORT))
+        val arr = JSONArray().put(JSONObject().put("id", DEVICE_ID).put("name", myName() + " (ini)").put("ip", selfIp() ?: "").put("port", PORT))
         for ((id, v) in peers) if (now - v.third < 8000) arr.put(JSONObject().put("id", id).put("name", v.first).put("ip", v.second).put("port", PORT))
         return JSONObject().put("t", "devices").put("list", arr).toString()
     }
