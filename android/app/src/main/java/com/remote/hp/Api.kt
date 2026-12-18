@@ -127,12 +127,14 @@ object Api {
         return null
     }
 
-    fun thumb(ctx: Context, id: Long): ByteArray? = try {
+    fun thumb(ctx: Context, id: Long): ByteArray? {
         val uri = (media(ctx, id) ?: return null).first
-        val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(uri, Size(256, 256), null)
-        else ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 4 }) }
-        bmp?.let { val o = ByteArrayOutputStream(); it.compress(Bitmap.CompressFormat.JPEG, 70, o); o.toByteArray() }
-    } catch (_: Exception) { null }
+        return try {
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(uri, Size(256, 256), null)
+            else ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 4 }) }
+            bmp?.let { val o = ByteArrayOutputStream(); it.compress(Bitmap.CompressFormat.JPEG, 70, o); o.toByteArray() }
+        } catch (_: Exception) { null }
+    }
 
     // ---- File manager (hanya baca, dibatasi di penyimpanan internal) ----
     private fun root(): File = Environment.getExternalStorageDirectory().canonicalFile
