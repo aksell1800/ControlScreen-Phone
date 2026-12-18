@@ -1,105 +1,229 @@
-<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Control Screen Phone</title>
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Control Screen Phone</title>
 <style>
-:root{--bg:#dfe7e4;--ink:#13302b;--go:#0f8a6d}
+:root{--bg:#dfe7e4;--ink:#13302b;--go:#0f8a6d;--card:#fff;--mute:#5b736d}
 *{box-sizing:border-box}
-body{margin:0;height:100dvh;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
-header{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
-select,button{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--ink);background:#fff;color:var(--ink);cursor:pointer}
-select{flex:1;min-width:0}
-input{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--ink)}
-button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--go)}
-#st{font-size:12px;opacity:.75;width:100%;text-align:center}
-#phone{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;background:var(--ink);border-radius:26px;padding:10px;max-width:100%}
-#wrap{flex:1;min-height:0;display:flex;justify-content:center;max-width:100%}
-#cv{height:100%;max-width:100%;object-fit:contain;border-radius:12px;touch-action:none;background:#000}
-nav{display:flex;gap:36px;padding-top:8px}
-nav button{background:none;border:0;color:#fff;font-size:24px;min-width:56px}
-#apps{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;padding:12px;gap:8px}
-#apps.on{display:flex}
-#list{overflow:auto;display:flex;flex-direction:column;gap:6px}
-#list button{text-align:left}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding-top:env(safe-area-inset-top)}
+svg.i{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.on{display:flex}
+/* Home / daftar perangkat */
+#list{padding:20px 16px 8px;gap:12px;overflow:auto}
+#list h1{margin:0;font-size:24px}
+#list p{margin:0;color:var(--mute)}
+#cards{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.card{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:14px 16px;background:var(--card);border:1px solid #c6d3cf;border-radius:16px;color:var(--ink)}
+.card .ic{width:44px;height:44px;border-radius:12px;background:var(--ink);color:#fff;display:grid;place-items:center;flex:none}
+.card b{display:block;font-size:16px}
+.card small{color:var(--mute)}
+.card .i:last-child{margin-left:auto;color:var(--mute)}
+.empty{color:var(--mute);padding:24px 4px}
+/* Navbar bawah */
+#tabs{display:flex;background:var(--card);border-top:1px solid #c6d3cf;padding-bottom:env(safe-area-inset-bottom)}
+#tabs button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:10px 0;background:none;border:0;color:var(--mute);font-size:12px}
+#tabs button.on{color:var(--go);font-weight:600}
+body.inv #tabs{display:none}
+/* Viewer */
+#top{display:flex;align-items:center;gap:6px;padding:8px 10px}
+#top b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib{background:none;border:0;color:var(--ink);padding:8px;border-radius:10px;display:grid;place-items:center}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;padding:0 10px}
+#cv{max-width:100%;max-height:100%;border-radius:12px;background:#000;touch-action:none}
+#load{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:var(--bg);color:var(--mute)}
+#load.off{display:none}
+.spin{width:36px;height:36px;border-radius:50%;border:4px solid #c6d3cf;border-top-color:var(--go);animation:s 0.9s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+#bar{background:var(--ink);color:#fff;border-radius:22px 22px 0 0;padding:6px 8px calc(8px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:2px;margin-top:8px}
+.row{display:flex;justify-content:space-around;align-items:center}
+.tool{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;background:none;border:0;color:#fff;padding:8px 10px;min-width:56px}
+.tool:focus-visible{outline-color:#fff}
+.sep{height:1px;background:#ffffff22;margin:2px 12px}
+#shutter{width:64px;height:64px;border-radius:50%;border:0;background:#fff;color:var(--ink);display:grid;place-items:center;box-shadow:0 0 0 4px var(--ink),0 0 0 6px #fff}
+[data-mode=cam] .scr{display:none}
+[data-mode=screen] .cm{display:none}
+/* Panel */
+.panel{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;padding:12px;gap:8px;z-index:5}
+.panel.on{display:flex}
+.panel input{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--ink)}
+#alist{overflow:auto;display:flex;flex-direction:column;gap:6px}
+#alist button{text-align:left;padding:11px 12px;border-radius:10px;border:1px solid #c6d3cf;background:#fff;color:var(--ink)}
+#sheet{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--card);border-radius:16px;padding:14px;border:1px solid #c6d3cf;display:none;z-index:6;gap:6px;flex-direction:column}
+#sheet.on{display:flex}
+#sheet a{color:var(--go);font-weight:600}
+#toast{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;display:none;z-index:9}
 </style>
-<header>
-<select id="dev" aria-label="Perangkat"></select>
-<button id="shot">Screenshot</button><button id="openapps">Aplikasi</button>
-<button data-v="-1" aria-label="Volume turun">Vol −</button><button data-v="1" aria-label="Volume naik">Vol +</button>
-<span id="st"></span>
-</header>
-<div id="phone"><div id="wrap"><canvas id="cv" width="360" height="800"></canvas></div>
-<nav><button data-a="back" aria-label="Back">◁</button><button data-a="home" aria-label="Home">○</button><button data-a="recent" aria-label="Recent">□</button></nav></div>
-<div id="apps"><div style="display:flex;gap:8px"><input id="q" placeholder="Cari aplikasi" style="flex:1"><button id="close">Tutup</button></div><div id="list"></div></div>
-<script>
-const $=s=>document.querySelector(s),cv=$('#cv'),cx=cv.getContext('2d'),dev=$('#dev'),st=$('#st');
-const myPw=sessionStorage.pw||'';
-const pwOf={};               // id perangkat -> password yang dipakai untuk perangkat itu
-let host=location.host;      // host:port perangkat yang sedang ditampilkan
-let ws,meta,busy=false,pend=null,apps=[],curId='';
 
-async function tryAuth(h,pw){const r=await fetch(`http://${h}/api/apps?pw=${encodeURIComponent(pw)}`);return r.ok}
-async function auth(){ // auth ke perangkat sendiri sekali di awal
-  let pw=myPw;
-  for(;;){const ok=await tryAuth(host,pw);if(ok){sessionStorage.pw=pw;pwOf[curId]=pw;
-      const r=await fetch(`http://${host}/api/apps?pw=${encodeURIComponent(pw)}`);apps=await r.json();return true}
-    pw=prompt('Password perangkat ini');if(pw===null)return false}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-chev-l" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+<symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+<symbol id="i-pback" viewBox="0 0 24 24"><path d="M16 5L6 12l10 7z"/></symbol>
+<symbol id="i-phome" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+<symbol id="i-prec" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/></symbol>
+<symbol id="i-shot" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3"/><rect x="8" y="9" width="8" height="6" rx="1"/></symbol>
+<symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
+<symbol id="i-vdn" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M16.5 10.5a3 3 0 010 3"/></symbol>
+<symbol id="i-vup" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M16 9a4.5 4.5 0 010 6M18.6 6.5a8 8 0 010 11"/></symbol>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6-5.3-6-10a6 6 0 1112 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></symbol>
+<symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+<symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></symbol>
+</defs></svg>
+
+<section id="list" class="view on">
+  <h1 id="ttl">Layar</h1>
+  <p id="sub">Pilih perangkat yang terhubung</p>
+  <div id="cards"></div>
+</section>
+
+<section id="viewer" class="view" data-mode="screen">
+  <div id="top">
+    <button class="ib" id="back" aria-label="Kembali ke daftar"><svg class="i"><use href="#i-chev-l"/></svg></button>
+    <b id="dname"></b>
+    <button class="ib" id="gps" aria-label="Lokasi"><svg class="i"><use href="#i-pin"/></svg></button>
+  </div>
+  <div id="stage">
+    <canvas id="cv" width="360" height="800"></canvas>
+    <div id="load"><div class="spin"></div><span id="ltxt">Memuat...</span></div>
+  </div>
+  <div id="bar">
+    <div class="row scr">
+      <button class="tool" data-a="back"><svg class="i"><use href="#i-pback"/></svg>Back</button>
+      <button class="tool" data-a="home"><svg class="i"><use href="#i-phome"/></svg>Home</button>
+      <button class="tool" data-a="recent"><svg class="i"><use href="#i-prec"/></svg>Recent</button>
+    </div>
+    <div class="sep scr"></div>
+    <div class="row scr">
+      <button class="tool" id="shot"><svg class="i"><use href="#i-shot"/></svg>Screenshot</button>
+      <button class="tool" id="openapps"><svg class="i"><use href="#i-apps"/></svg>Aplikasi</button>
+      <button class="tool" data-v="-1"><svg class="i"><use href="#i-vdn"/></svg>Vol -</button>
+      <button class="tool" data-v="1"><svg class="i"><use href="#i-vup"/></svg>Vol +</button>
+    </div>
+    <div class="row cm">
+      <button id="shutter" aria-label="Ambil foto"><svg class="i"><use href="#i-cam"/></svg></button>
+    </div>
+  </div>
+</section>
+
+<nav id="tabs">
+  <button id="t-screen" class="on"><svg class="i"><use href="#i-screen"/></svg>Layar</button>
+  <button id="t-cam"><svg class="i"><use href="#i-cam"/></svg>Live Cam</button>
+</nav>
+
+<div id="apps" class="panel">
+  <div style="display:flex;gap:8px"><input id="q" placeholder="Cari aplikasi" style="flex:1"><button class="ib" id="aclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button></div>
+  <div id="alist"></div>
+</div>
+<div id="sheet"></div>
+<div id="toast" role="status"></div>
+
+<script>
+const $=s=>document.querySelector(s),cv=$('#cv'),cx=cv.getContext('2d'),enc=encodeURIComponent;
+let tab='screen',devs=[],cur=null,ws=null,sess=0,meta=null,busy=false,pend=null,apps=[],first=false;
+const pwOf={};
+const selfHost=location.host;
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2600)}
+async function tryAuth(h,pw){try{const r=await fetch(`http://${h}/api/gps?pw=${enc(pw)}`);return r.ok}catch(e){return null}}
+async function ensurePw(h,name){
+  if(pwOf[h]!==undefined)return true;
+  let pw=sessionStorage.pw||'';
+  for(;;){
+    const ok=await tryAuth(h,pw);
+    if(ok===null){toast('Tidak bisa menjangkau '+name);return false}
+    if(ok){pwOf[h]=pw;if(h===selfHost)sessionStorage.pw=pw;return true}
+    pw=prompt('Password '+name);if(pw===null)return false}
+}
+/* ---------- Home: daftar perangkat ---------- */
+function mkIcon(id){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('class','i');
+  const u=document.createElementNS('http://www.w3.org/2000/svg','use');u.setAttribute('href','#'+id);s.appendChild(u);return s}
+function renderCards(){
+  const box=$('#cards');
+  if(!devs.length){const d=document.createElement('div');d.className='empty';d.textContent='Mencari perangkat...';box.replaceChildren(d);return}
+  box.replaceChildren(...devs.map(d=>{
+    const b=document.createElement('button');b.className='card';
+    const ic=document.createElement('span');ic.className='ic';ic.appendChild(mkIcon('i-phone'));
+    const t=document.createElement('span');const n=document.createElement('b');n.textContent=d.name;
+    const s=document.createElement('small');s.textContent=d.ip?`${d.ip}:${d.port}`:'';t.append(n,s);
+    b.append(ic,t,mkIcon('i-chev-r'));b.onclick=()=>openDev(d);return b}))
+}
+async function poll(){
+  try{const r=await fetch(`/api/devices?pw=${enc(pwOf[selfHost]||'')}`);if(!r.ok)return;
+    const l=(await r.json()).list||[];
+    devs=l.map((d,i)=>({...d,host:i===0?selfHost:`${d.ip}:${d.port}`}));
+    if($('#list').classList.contains('on'))renderCards()}catch(e){}
+}
+function setTab(t){tab=t;$('#t-screen').classList.toggle('on',t==='screen');$('#t-cam').classList.toggle('on',t==='cam');
+  $('#ttl').textContent=t==='screen'?'Layar':'Live Cam';
+  $('#sub').textContent=t==='screen'?'Pilih perangkat untuk dikontrol':'Pilih perangkat untuk melihat kameranya'}
+$('#t-screen').onclick=()=>setTab('screen');$('#t-cam').onclick=()=>setTab('cam');
+/* ---------- Viewer ---------- */
+function showView(v){$('#list').classList.toggle('on',v==='list');$('#viewer').classList.toggle('on',v==='viewer');document.body.classList.toggle('inv',v==='viewer')}
+function loading(on,txt){$('#load').classList.toggle('off',!on);if(txt)$('#ltxt').textContent=txt}
+async function openDev(d){
+  if(!await ensurePw(d.host,d.name))return;
+  cur=d;apps=[];meta=null;$('#dname').textContent=d.name;$('#viewer').dataset.mode=tab;
+  showView('viewer');connect();
 }
 function connect(){
-  ws&&ws.close();
-  ws=new WebSocket(`ws://${host}/ws?pw=${encodeURIComponent(pwOf[curId]||'')}`);ws.binaryType='arraybuffer';
+  const my=++sess;first=false;busy=false;pend=null;
+  loading(true,tab==='screen'?'Memuat layar...':'Memuat kamera...');
+  if(ws){ws.onclose=null;ws.close()}
+  ws=new WebSocket(`ws://${cur.host}/ws?mode=${tab==='screen'?'screen':'cam'}&pw=${enc(pwOf[cur.host])}`);ws.binaryType='arraybuffer';
   ws.onmessage=async e=>{
+    if(my!==sess)return;
     if(typeof e.data==='string'){meta=JSON.parse(e.data);if(meta.w){cv.width=meta.w;cv.height=meta.h}return}
     if(busy){pend=e.data;return}
     busy=true;let d=e.data;
-    while(d){const b=await createImageBitmap(new Blob([d]));
-      cx.drawImage(b,0,0,meta.w,meta.h,0,0,meta.w,meta.h);b.close();d=pend;pend=null}
+    while(d){
+      const b=await createImageBitmap(new Blob([d]));
+      if(tab==='screen'&&meta&&meta.w)cx.drawImage(b,0,0,meta.w,meta.h,0,0,meta.w,meta.h);
+      else{if(cv.width!==b.width||cv.height!==b.height){cv.width=b.width;cv.height=b.height}cx.drawImage(b,0,0)}
+      b.close();if(!first){first=true;loading(false)}
+      d=pend;pend=null}
     busy=false};
-  ws.onclose=()=>{st.textContent='Terputus, menyambung ulang...';setTimeout(()=>host===location.host||pwOf[curId]!==undefined?connect():0,1500)};
-  ws.onopen=()=>st.textContent='Terhubung ke '+curName;
+  ws.onclose=()=>{if(my!==sess)return;loading(true,'Menyambung ulang...');setTimeout(()=>{if(my===sess)connect()},1500)};
+  setTimeout(()=>{if(my===sess&&!first)$('#ltxt').textContent=tab==='cam'?'Belum ada gambar. Pastikan izin kamera diberikan di HP itu.':'Belum ada gambar. Pastikan layanan masih berjalan.'},8000);
 }
+$('#back').onclick=()=>{sess++;if(ws){ws.onclose=null;ws.close();ws=null}cur=null;showView('list');renderCards();poll()};
 const send=o=>ws&&ws.readyState==1&&ws.send(JSON.stringify(o));
 const cmd=o=>send({t:'cmd',...o});
+/* sentuhan langsung (hanya mode layar) */
 const pos=e=>{const r=cv.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))}};
 let down=false,mv=null;
-cv.onpointerdown=e=>{e.preventDefault();cv.setPointerCapture(e.pointerId);down=true;cmd({a:'touch',p:'d',...pos(e)})};
+cv.onpointerdown=e=>{if(tab!=='screen')return;e.preventDefault();cv.setPointerCapture(e.pointerId);down=true;cmd({a:'touch',p:'d',...pos(e)})};
 cv.onpointermove=e=>{if(!down)return;const idle=!mv;mv=pos(e);
   if(idle)requestAnimationFrame(()=>{if(mv){cmd({a:'touch',p:'m',...mv});mv=null}})};
 cv.onpointerup=cv.onpointercancel=e=>{if(!down)return;down=false;mv=null;cmd({a:'touch',p:'u',...pos(e)})};
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>cmd({a:b.dataset.a}));
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>cmd({a:b.dataset.a}));
 document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>cmd({a:'vol',d:+b.dataset.v}));
-$('#shot').onclick=()=>cv.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='screenshot-'+Date.now()+'.png';a.click()});
-function render(){const f=$('#q').value.toLowerCase();
-  $('#list').replaceChildren(...apps.filter(a=>a.n.toLowerCase().includes(f)).map(a=>{
+function save(name,type){cv.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name+'-'+Date.now()+(type==='image/png'?'.png':'.jpg');a.click();toast('Tersimpan')},type,.95)}
+$('#shot').onclick=()=>save('screenshot','image/png');
+$('#shutter').onclick=()=>save('foto','image/jpeg');
+/* aplikasi */
+function renderApps(){const f=$('#q').value.toLowerCase();
+  $('#alist').replaceChildren(...apps.filter(a=>a.n.toLowerCase().includes(f)).map(a=>{
     const b=document.createElement('button');b.textContent=a.n;b.onclick=()=>{cmd({a:'open',pkg:a.p});$('#apps').classList.remove('on')};return b}))}
 $('#openapps').onclick=async()=>{
-  if(host!==location.host){ // segarkan daftar aplikasi perangkat yang sedang aktif
-    try{const r=await fetch(`http://${host}/api/apps?pw=${encodeURIComponent(pwOf[curId]||'')}`);if(r.ok)apps=await r.json()}catch(e){}}
-  $('#apps').classList.add('on');$('#q').value='';render();$('#q').focus()};
-$('#close').onclick=()=>$('#apps').classList.remove('on');
-$('#q').oninput=render;
-
-var curName='HP ini';
-async function switchTo(opt){
-  curId=opt.value;const h=opt.dataset.host,name=opt.textContent;curName=name;
-  if(h===host){connect();return}
-  if(pwOf[opt.value]===undefined){
-    let pw=myPw,ok=await tryAuth(h,pw);
-    while(!ok){pw=prompt('Password untuk '+name);if(pw===null){dev.value=Array.from(dev.options).find(o=>o.dataset.host===host)?.value||dev.value;return}
-      ok=await tryAuth(h,pw)}
-    pwOf[opt.value]=pw;
-  }
-  host=h;
-  try{const r=await fetch(`http://${host}/api/apps?pw=${encodeURIComponent(pwOf[opt.value])}`);if(r.ok)apps=await r.json()}catch(e){}
-  connect();
-}
-dev.onchange=()=>switchTo(dev.options[dev.selectedIndex]);
-async function refreshDevices(){
-  try{
-    const r=await fetch(`http://${location.host}/api/devices?pw=${encodeURIComponent(myPw)}`);
-    if(!r.ok)return;const j=await r.json();const list=j.list||[];
-    const keep=dev.value;
-    dev.replaceChildren(...list.map(d=>{const o=new Option(d.name,d.id);o.dataset.host=`${d.ip}:${d.port}`;return o}));
-    if(list.some(d=>d.id===keep))dev.value=keep;
-    else if(!curId&&list.length){curId=dev.value;curName=dev.options[dev.selectedIndex].textContent}
-  }catch(e){}
-}
-auth().then(ok=>{if(!ok)return;curId='self';refreshDevices();connect();setInterval(refreshDevices,3000)});
+  if(!apps.length){try{const r=await fetch(`http://${cur.host}/api/apps?pw=${enc(pwOf[cur.host])}`);if(r.ok)apps=await r.json()}catch(e){toast('Gagal memuat daftar aplikasi');return}}
+  $('#apps').classList.add('on');$('#q').value='';renderApps();$('#q').focus()};
+$('#aclose').onclick=()=>$('#apps').classList.remove('on');$('#q').oninput=renderApps;
+/* lokasi (GPS perangkat yang sedang dibuka) */
+$('#gps').onclick=async()=>{
+  const s=$('#sheet');s.replaceChildren();s.classList.add('on');
+  const line=t=>{const p=document.createElement('div');p.textContent=t;s.appendChild(p);return p};
+  line('Mengambil lokasi...');
+  try{const r=await fetch(`http://${cur.host}/api/gps?pw=${enc(pwOf[cur.host])}`);const j=await r.json();s.replaceChildren();
+    if(!j.ok){line('Lokasi belum tersedia. Pastikan izin lokasi diberikan dan GPS aktif di HP itu.')}
+    else{line(`${j.lat.toFixed(6)}, ${j.lng.toFixed(6)}`).style.fontWeight='600';
+      line(`Akurasi sekitar ${Math.round(j.acc)} m, ${new Date(j.time).toLocaleTimeString('id-ID')}`);
+      const a=document.createElement('a');a.textContent='Buka di peta';a.target='_blank';a.rel='noopener';
+      a.href=`https://www.openstreetmap.org/?mlat=${j.lat}&mlon=${j.lng}#map=17/${j.lat}/${j.lng}`;s.appendChild(a)}
+  }catch(e){s.replaceChildren();line('Gagal mengambil lokasi.')}
+  const c=document.createElement('button');c.className='card';c.style.justifyContent='center';c.textContent='Tutup';c.onclick=()=>s.classList.remove('on');s.appendChild(c)};
+/* mulai */
+ensurePw(selfHost,'perangkat ini').then(ok=>{
+  if(!ok){$('#cards').textContent='Password diperlukan. Muat ulang halaman.';return}
+  poll();setInterval(poll,3000)});
 </script></html>

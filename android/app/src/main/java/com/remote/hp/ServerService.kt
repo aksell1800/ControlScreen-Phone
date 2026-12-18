@@ -1,14 +1,24 @@
 package com.remote.hp
 
+import android.Manifest
 import android.app.*
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -41,6 +51,73 @@ object Logs {
 // ID unik perangkat ini, dibuat sekali per proses.
 private val DEVICE_ID: String = (100000000..999999999).random().toString()
 
+// Menangkap live camera (Camera2) sebagai aliran JPEG, dipakai hanya saat ada yang menonton tab Live Cam.
+private class CameraCapturer(private val ctx: android.content.Context, private val onFrame: (ByteArray) -> Unit) {
+    private val cm = ctx.getSystemService(CameraManager::class.java)
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var reader: ImageReader? = null
+    private var ht: HandlerThread? = null
+    @Volatile var active = false
+    private var lastSent = 0L
+
+    fun start() {
+        if (active || ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (!active) Logs.add("Izin kamera belum diberikan"); return
+        }
+        ht = HandlerThread("cam").also { it.start() }
+        val handler = Handler(ht!!.looper)
+        val ids = cm.cameraIdList
+        val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK } ?: ids.firstOrNull()
+        if (id == null) { Logs.add("Kamera tidak ditemukan"); return }
+        reader = ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2).also {
+            it.setOnImageAvailableListener({ r ->
+                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastSent < 300) return@setOnImageAvailableListener
+                    lastSent = now
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                    onFrame(bytes)
+                } finally { img.close() }
+            }, handler)
+        }
+        try {
+            cm.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(d: CameraDevice) {
+                    device = d
+                    try {
+                        val surface = reader!!.surface
+                        d.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(s: CameraCaptureSession) {
+                                try {
+                                    session = s
+                                    val req = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(surface) }
+                                    s.setRepeatingRequest(req.build(), null, handler)
+                                    active = true
+                                } catch (e: Exception) { Logs.add("Gagal mulai kamera: ${e.message}") }
+                            }
+                            override fun onConfigureFailed(s: CameraCaptureSession) { Logs.add("Gagal konfigurasi kamera") }
+                        }, handler)
+                    } catch (e: Exception) { Logs.add("Gagal buka sesi kamera: ${e.message}") }
+                }
+                override fun onDisconnected(d: CameraDevice) { d.close() }
+                override fun onError(d: CameraDevice, e: Int) { d.close(); Logs.add("Error kamera: $e") }
+            }, handler)
+        } catch (e: SecurityException) { Logs.add("Izin kamera ditolak") }
+    }
+
+    fun stop() {
+        active = false
+        try { session?.close() } catch (_: Exception) {}
+        try { device?.close() } catch (_: Exception) {}
+        try { reader?.close() } catch (_: Exception) {}
+        ht?.quitSafely()
+        session = null; device = null; reader = null
+    }
+}
+
 class ServerService : Service() {
     companion object {
         @Volatile var running = false
@@ -70,6 +147,47 @@ class ServerService : Service() {
     private var discThread: Thread? = null
     private var discSocket: DatagramSocket? = null
     @Volatile private var discRun = false
+
+    // ---- Live Cam ----
+    private val camClients = CopyOnWriteArrayList<Ws>()
+    private var camCap: CameraCapturer? = null
+    @Volatile private var lastCam: ByteArray? = null
+
+    private fun ensureCamStarted() {
+        if (camCap?.active == true) return
+        camCap = CameraCapturer(this) { jpg ->
+            lastCam = jpg
+            for (c in camClients) try { c.send(jpg) } catch (e: Exception) { camClients.remove(c) }
+        }.also { it.start() }
+    }
+    private fun maybeStopCam() { if (camClients.isEmpty()) { camCap?.stop(); camCap = null; lastCam = null } }
+
+    // ---- GPS (lokal: hanya membaca lokasi perangkat tempat layanan ini berjalan) ----
+    private var locMgr: LocationManager? = null
+    @Volatile private var lastLoc: Location? = null
+    private val locListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) { lastLoc = location }
+        @Deprecated("") override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+        override fun onProviderEnabled(p: String) {}
+        override fun onProviderDisabled(p: String) {}
+    }
+    private fun startLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) { Logs.add("Izin lokasi belum diberikan"); return }
+        locMgr = getSystemService(LocationManager::class.java)
+        try {
+            for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                if (locMgr?.isProviderEnabled(p) == true) {
+                    locMgr?.requestLocationUpdates(p, 5000L, 5f, locListener, main.looper)
+                    locMgr?.getLastKnownLocation(p)?.let { if (lastLoc == null || it.time > (lastLoc?.time ?: 0)) lastLoc = it }
+                }
+            }
+        } catch (e: SecurityException) { Logs.add("Izin lokasi ditolak") }
+    }
+    private fun stopLocation() { try { locMgr?.removeUpdates(locListener) } catch (_: Exception) {} }
+    private fun gpsJson(): String {
+        val l = lastLoc ?: return """{"ok":false}"""
+        return JSONObject().put("ok", true).put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy).put("time", l.time).toString()
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -105,6 +223,7 @@ class ServerService : Service() {
         catch (e: IOException) { Logs.add("Gagal start server: ${e.message}"); stopSelf(); return START_NOT_STICKY }
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "remote:srv").apply { acquire() }
         startDiscovery()
+        startLocation()
         running = true
         Logs.add("Server berjalan di port $PORT")
         return START_NOT_STICKY
@@ -212,36 +331,50 @@ class ServerService : Service() {
         override fun serveHttp(s: IHTTPSession): Response {
             val prefs = getSharedPreferences("c", 0)
             val ok = !prefs.getBoolean("pwOn", true) || s.parameters["pw"]?.firstOrNull() == prefs.getString("pw", "")
-            return when {
+            val resp = when {
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
                 s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
+                s.uri == "/api/gps" -> newFixedLengthResponse(Status.OK, "application/json", gpsJson())
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
+            // Izinkan halaman dari HP lain (daftar perangkat) memanggil API HP ini.
+            resp.addHeader("Access-Control-Allow-Origin", "*")
+            return resp
         }
         override fun openWebSocket(h: IHTTPSession): WebSocket = Ws(h)
     }
 
     inner class Ws(h: IHTTPSession) : WebSocket(h) {
+        private val mode = h.parameters["mode"]?.firstOrNull() ?: "screen"
         override fun onOpen() {
             val pr = getSharedPreferences("c", 0)
             if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
-            clients.add(this); Logs.add("Klien terhubung (${clients.size})")
-            try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
+            if (mode == "cam") {
+                camClients.add(this); ensureCamStarted(); Logs.add("Klien live cam terhubung (${camClients.size})")
+                try { lastCam?.let { send(it) } } catch (_: IOException) {}
+            } else {
+                clients.add(this); Logs.add("Klien layar terhubung (${clients.size})")
+                try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
+            }
         }
-        override fun onClose(c: CloseCode?, r: String?, remote: Boolean) { clients.remove(this); Logs.add("Klien putus") }
+        override fun onClose(c: CloseCode?, r: String?, remote: Boolean) {
+            if (mode == "cam") { camClients.remove(this); maybeStopCam(); Logs.add("Klien live cam putus") }
+            else { clients.remove(this); Logs.add("Klien layar putus") }
+        }
         override fun onMessage(m: WebSocketFrame) {
             m.setUnmasked()
             try { val j = JSONObject(m.textPayload); main.post { try { ControlService.instance?.run(j) } catch (_: Exception) {} } } catch (_: Exception) {}
         }
         override fun onPong(p: WebSocketFrame?) {}
-        override fun onException(e: IOException?) { clients.remove(this) }
+        override fun onException(e: IOException?) { clients.remove(this); camClients.remove(this) }
     }
 
     override fun onDestroy() {
         running = false
-        stopDiscovery()
+        stopDiscovery(); stopLocation()
+        camCap?.stop(); camCap = null
         sender?.interrupt(); srv?.stop()
         display?.release(); reader?.close(); projection?.stop(); ht?.quitSafely()
         wake?.let { if (it.isHeld) it.release() }

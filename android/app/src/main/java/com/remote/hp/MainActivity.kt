@@ -107,6 +107,10 @@ class MainActivity : Activity() {
         when {
             Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED ->
                 requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+            checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ->
+                requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 3)
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED ->
+                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 4)
             !pm.isIgnoringBatteryOptimizations(packageName) ->
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             !Settings.canDrawOverlays(this) -> {
