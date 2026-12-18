@@ -138,14 +138,13 @@ class ServerService : Service() {
     }
 
     inner class Srv : NanoWSD(PORT) {
-        override fun serve(s: IHTTPSession): Response {
+        override fun serveHttp(s: IHTTPSession): Response {
             val prefs = getSharedPreferences("c", 0)
             val ok = !prefs.getBoolean("pwOn", true) || s.parameters["pw"]?.firstOrNull() == prefs.getString("pw", "")
             return when {
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
-                s.uri == "/ws" -> handleWebSocket(s) ?: newFixedLengthResponse(Status.BAD_REQUEST, "text/plain", "ws only")
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
         }
@@ -154,6 +153,7 @@ class ServerService : Service() {
 
     inner class Ws(h: IHTTPSession) : WebSocket(h) {
         override fun onOpen() {
+            val pr = getSharedPreferences("c", 0); if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
             clients.add(this); Logs.add("Klien terhubung (${clients.size})")
             try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
         }
