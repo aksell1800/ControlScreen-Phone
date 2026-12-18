@@ -12,6 +12,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.*
 import android.view.Display
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
@@ -27,6 +28,8 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.*
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 object Logs {
@@ -36,7 +39,12 @@ object Logs {
 }
 
 class ServerService : Service() {
-    companion object { @Volatile var running = false; const val PORT = 8080 }
+    companion object {
+        @Volatile var running = false
+        const val PORT = 8080
+        const val DISCOVERY_PORT = 47800
+        val deviceId: String by lazy { (100000000..999999999).random().toString() }
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
@@ -48,12 +56,18 @@ class ServerService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private val clients = CopyOnWriteArrayList<Ws>()
     private val lock = Object()
-    private var latest: ByteArray? = null
+    @Volatile private var latest: ByteArray? = null
     @Volatile private var last: ByteArray? = null
     @Volatile private var meta = "{}"
     private var bmp: Bitmap? = null
     private val out = ByteArrayOutputStream(1 shl 17)
     private var w = 0; private var h = 0; private var lastEnc = 0L
+
+    // Perangkat lain yang terdeteksi lewat broadcast UDP: id -> (nama, ip, saat terakhir terlihat)
+    private val peers = ConcurrentHashMap<String, Triple<String, String, Long>>()
+    private var discThread: Thread? = null
+    private var discSocket: DatagramSocket? = null
+    @Volatile private var discRun = false
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -88,10 +102,65 @@ class ServerService : Service() {
         try { srv = Srv().also { it.start(0, false) } }
         catch (e: IOException) { Logs.add("Gagal start server: ${e.message}"); stopSelf(); return START_NOT_STICKY }
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "remote:srv").apply { acquire() }
+        startDiscovery()
         running = true
         Logs.add("Server berjalan di port $PORT")
         return START_NOT_STICKY
     }
+
+    private fun myName(): String = Build.MODEL ?: "HP"
+
+    // Broadcast UDP: setiap HP yang sedang menjalankan layanan ini saling mengumumkan diri
+    // supaya web bisa menampilkan daftar perangkat yang terhubung di jaringan yang sama.
+    private fun startDiscovery() {
+        discRun = true
+        discThread = Thread {
+            try {
+                val s = DatagramSocket(null)
+                s.reuseAddress = true
+                s.broadcastEnabled = true
+                s.bind(InetSocketAddress(DISCOVERY_PORT))
+                discSocket = s
+                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager
+                val mcLock = wifi?.createMulticastLock("rc")?.apply { setReferenceCounted(true); acquire() }
+                val announce = Thread {
+                    while (discRun) {
+                        try {
+                            val msg = JSONObject().put("id", deviceId).put("name", myName()).put("port", PORT).toString().toByteArray()
+                            s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT))
+                        } catch (_: Exception) {}
+                        try { Thread.sleep(2500) } catch (_: InterruptedException) { return@Thread }
+                    }
+                }.also { it.isDaemon = true; it.start() }
+                val buf = ByteArray(512)
+                while (discRun) {
+                    try {
+                        val p = DatagramPacket(buf, buf.size)
+                        s.receive(p)
+                        val j = JSONObject(String(p.data, 0, p.length))
+                        val id = j.optString("id")
+                        if (id.isNotEmpty() && id != deviceId)
+                            peers[id] = Triple(j.optString("name", "HP"), p.address.hostAddress ?: "", SystemClock.elapsedRealtime())
+                    } catch (e: Exception) { if (discRun) Logs.add("Deteksi perangkat berhenti sementara: ${e.message}") }
+                }
+                announce.interrupt(); mcLock?.release()
+            } catch (e: Exception) { Logs.add("Gagal buka deteksi perangkat: ${e.message}") }
+        }.also { it.start() }
+    }
+
+    private fun stopDiscovery() { discRun = false; discSocket?.close(); discThread?.interrupt() }
+
+    private fun devicesJson(): String {
+        val now = SystemClock.elapsedRealtime()
+        val arr = JSONArray().put(JSONObject().put("id", deviceId).put("name", myName() + " (ini)").put("ip", selfIp() ?: "").put("port", PORT))
+        for ((id, v) in peers) if (now - v.third < 8000) arr.put(JSONObject().put("id", id).put("name", v.first).put("ip", v.second).put("port", PORT))
+        return JSONObject().put("t", "devices").put("list", arr).toString()
+    }
+
+    private fun selfIp(): String? = try {
+        NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress
+    } catch (_: Exception) { null }
 
     private fun startCapture() {
         val r = Point()
@@ -145,6 +214,7 @@ class ServerService : Service() {
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
+                s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
         }
@@ -153,7 +223,8 @@ class ServerService : Service() {
 
     inner class Ws(h: IHTTPSession) : WebSocket(h) {
         override fun onOpen() {
-            val pr = getSharedPreferences("c", 0); if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
+            val pr = getSharedPreferences("c", 0)
+            if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
             clients.add(this); Logs.add("Klien terhubung (${clients.size})")
             try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
         }
@@ -168,6 +239,7 @@ class ServerService : Service() {
 
     override fun onDestroy() {
         running = false
+        stopDiscovery()
         sender?.interrupt(); srv?.stop()
         display?.release(); reader?.close(); projection?.stop(); ht?.quitSafely()
         wake?.let { if (it.isHeld) it.release() }
