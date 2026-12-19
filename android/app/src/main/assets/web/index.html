@@ -96,6 +96,12 @@ body.inv #tabs{display:none}
 .chip{flex:1;padding:8px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink)}
 .chip.sel{background:var(--ink);color:#fff;border-color:var(--ink)}
 #wpv{max-height:200px;max-width:100%;object-fit:contain;border-radius:10px;align-self:center}
+#nlist{overflow:auto;display:flex;flex-direction:column;gap:6px;flex:1}
+.nrow{padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.nrow .h{display:flex;justify-content:space-between;gap:8px;color:var(--mute);font-size:12px}
+.nrow b{display:block}.nrow .x{word-break:break-word}
+#nmsg{color:var(--mute)}
+#nclear.arm{background:#b3261e;color:#fff}
 </style>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -120,6 +126,8 @@ body.inv #tabs{display:none}
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
 <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></symbol>
 <symbol id="i-rot" viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v4h-4"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 004 0"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </defs></svg>
 
@@ -148,6 +156,7 @@ body.inv #tabs{display:none}
     <button class="act" id="gal"><svg class="i ic2"><use href="#i-img"/></svg>Lihat Galeri<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="fm"><svg class="i ic2"><use href="#i-folder"/></svg>File Manager<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="applist"><svg class="i ic2"><use href="#i-apps"/></svg>Daftar App Terinstall<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
+    <button class="act" id="notif"><svg class="i ic2"><use href="#i-bell"/></svg>Riwayat Notifikasi<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <div class="grp">Clipboard</div>
     <div class="box">
       <textarea id="clipt" rows="3" placeholder="Teks untuk dikirim ke clipboard HP" aria-label="Teks clipboard"></textarea>
@@ -206,6 +215,11 @@ body.inv #tabs{display:none}
     <button class="btn" type="button" id="gcancel">Batal</button>
   </form>
 </div>
+<div id="np" class="panel">
+  <div class="ph"><button class="ib" id="nclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button><b>Riwayat Notifikasi</b><button class="ib" id="nclear" aria-label="Hapus riwayat"><svg class="i"><use href="#i-trash"/></svg></button></div>
+  <div id="nmsg"></div>
+  <div id="nlist"></div>
+</div>
 <div id="apps" class="panel">
   <div class="ph"><button class="ib" id="aclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button><b>Aplikasi</b></div>
   <input id="q" placeholder="Cari aplikasi (ketuk untuk membuka di HP)">
@@ -228,7 +242,7 @@ body.inv #tabs{display:none}
 <script>
 const $=s=>document.querySelector(s),cv=$('#cv'),cx=cv.getContext('2d');
 let tab='screen',devs=[],cur=null,ws=null,sess=0,meta=null,busy=false,pend=null,apps=[],first=false;
-let camBase=90,camRot=null,ctlTimer=null,gOff=0,fcur=null;
+let camBase=90,camRot=null,ctlTimer=null,gOff=0,fcur=null,npw=null,ntimer=null;
 const pwOf={},selfHost=location.host;
 const TT={screen:['Layar','Pilih perangkat untuk dikontrol'],ctl:['Kontrol','Pilih perangkat untuk info dan alat'],cam:['Live Cam','Pilih perangkat untuk melihat kameranya']};
 const fmt=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
@@ -282,6 +296,7 @@ async function openDev(d){
   cur=d;apps=[];meta=null;camRot=null;$('#dname').textContent=d.name;$('#viewer').dataset.mode=tab;
   showView('viewer');
   if(tab==='ctl')startCtl();else connect()}
+let lastFrame=0;
 function connect(){
   const my=++sess;first=false;busy=false;pend=null;
   loading(true,tab==='screen'?'Memuat layar...':'Memuat kamera...');
@@ -295,14 +310,19 @@ function connect(){
     if(busy){pend=e.data;return}
     busy=true;let d=e.data;
     while(d){
-      const b=await createImageBitmap(new Blob([d]));
-      if(tab==='screen'){
-        if(meta&&meta.w)cx.drawImage(b,0,0,meta.w,meta.h,0,0,meta.w,meta.h);
-        else{cv.width=b.width;cv.height=b.height;cx.drawImage(b,0,0)}
-      }else drawCam(b);
-      b.close();if(!first){first=true;loading(false)}
+      try{
+        const b=await createImageBitmap(new Blob([d],{type:'image/jpeg'}));
+        if(tab==='screen'){
+          if(meta&&meta.w)cx.drawImage(b,0,0,meta.w,meta.h,0,0,meta.w,meta.h);
+          else{cv.width=b.width;cv.height=b.height;cx.drawImage(b,0,0)}
+        }else drawCam(b);
+        b.close();lastFrame=Date.now();if(!first){first=true;loading(false)}
+      }catch(err){/* satu frame rusak dilewati, aliran lanjut */}
       d=pend;pend=null}
     busy=false};
+  const wd=setInterval(()=>{ // kamera: kalau gambar berhenti datang, sambung ulang
+    if(my!==sess){clearInterval(wd);return}
+    if(tab==='cam'&&first&&Date.now()-lastFrame>6000){clearInterval(wd);connect()}},2000);
   ws.onclose=()=>{if(my!==sess)return;loading(true,'Menyambung ulang...');setTimeout(()=>{if(my===sess)connect()},1500)};
   setTimeout(()=>{if(my===sess&&!first)$('#ltxt').textContent=tab==='cam'?'Belum ada gambar. Pastikan izin kamera diberikan di HP itu.':'Belum ada gambar. Pastikan layanan masih berjalan.'},8000)}
 function drawCam(b){
@@ -314,7 +334,7 @@ function markRot(){const a=camRot??camBase;$('#c-portrait').classList.toggle('se
 $('#c-portrait').onclick=()=>{camRot=camBase;markRot()};
 $('#c-land').onclick=()=>{camRot=norm(camBase-90);markRot()};
 $('#c-rot').onclick=()=>{camRot=norm((camRot??camBase)+90);markRot()};
-function closePanels(){document.querySelectorAll('.panel,#sheet').forEach(p=>p.classList.remove('on'));$('#lb').classList.remove('on');$('#lbbox').replaceChildren()}
+function closePanels(){npw=null;clearInterval(ntimer);document.querySelectorAll('.panel,#sheet').forEach(p=>p.classList.remove('on'));$('#lb').classList.remove('on');$('#lbbox').replaceChildren()}
 function stopCtl(){clearInterval(ctlTimer);ctlTimer=null}
 $('#back').onclick=()=>{sess++;stopCtl();closePanels();if(ws){ws.onclose=null;ws.close();ws=null}cur=null;showView('list');renderCards();poll()};
 const send=o=>ws&&ws.readyState==1&&ws.send(JSON.stringify(o));
@@ -434,6 +454,44 @@ $('#wpgo').onclick=async()=>{if(!wpBlob)return;toast('Mengirim wallpaper...');
   try{const r=await fetch(api('/api/wallpaper',{which:wpWhich}),{method:'PUT',body:wpBlob,headers:{'Content-Type':'image/jpeg'}});
     const j=await r.json();toast(j.ok?'Wallpaper diganti':(j.err||'Gagal mengganti wallpaper'))}
   catch(e){toast('Gagal mengirim wallpaper')}};
+/* riwayat notifikasi: selalu minta password, walau password umum dimatikan */
+async function fetchNotif(pw,clear){
+  try{const r=await fetch(`http://${cur.host}/api/${clear?'notifclear':'notif'}?`+new URLSearchParams({pw}));
+    if(r.status===401)return'401';if(!r.ok)return null;return await r.json()}
+  catch(e){toast('Tidak bisa menjangkau perangkat');return null}}
+function showNotif(j){
+  const L=$('#nlist');L.replaceChildren();
+  $('#nmsg').textContent=!j.enabled?'Akses notifikasi belum aktif di HP itu. Buka app lalu ketuk "Aktifkan akses notifikasi".':(j.items.length?j.items.length+' notifikasi tercatat':'Belum ada notifikasi tercatat.');
+  for(const it of j.items){
+    const d=document.createElement('div');d.className='nrow';
+    const h=document.createElement('div');h.className='h';
+    const a=document.createElement('span');a.textContent=it.app;
+    const t=document.createElement('span');t.textContent=new Date(it.t).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+    h.append(a,t);
+    const ti=document.createElement('b');ti.textContent=it.title;
+    const x=document.createElement('div');x.className='x';x.textContent=it.text;
+    d.append(h,ti,x);L.appendChild(d)}}
+async function openNotif(){
+  let err='';
+  for(;;){
+    const v=await askPw('Password riwayat notifikasi',err,true);
+    if(v===null)return;
+    const j=await fetchNotif(v);
+    if(j==='401'){err='Password salah';continue}
+    if(!j)return;
+    npw=v;showNotif(j);$('#np').classList.add('on');
+    clearInterval(ntimer);
+    ntimer=setInterval(async()=>{if(!npw)return;const k=await fetchNotif(npw);if(k&&k!=='401')showNotif(k)},5000);
+    return}}
+function closeNotif(){npw=null;clearInterval(ntimer);$('#np').classList.remove('on');$('#nlist').replaceChildren()}
+$('#notif').onclick=openNotif;$('#nclose').onclick=closeNotif;
+let narm=0;
+$('#nclear').onclick=async()=>{
+  if(!narm){$('#nclear').classList.add('arm');toast('Ketuk lagi untuk menghapus semua riwayat');
+    narm=setTimeout(()=>{narm=0;$('#nclear').classList.remove('arm')},3000);return}
+  clearTimeout(narm);narm=0;$('#nclear').classList.remove('arm');
+  const j=await fetchNotif(npw,true);
+  if(j&&j.ok){toast('Riwayat dihapus');const k=await fetchNotif(npw);if(k&&k!=='401')showNotif(k)}else toast('Gagal menghapus')};
 /* mulai */
 ensurePw(selfHost,'perangkat ini',true).then(ok=>{
   if(!ok){$('#cards').textContent='Password diperlukan. Muat ulang halaman.';return}

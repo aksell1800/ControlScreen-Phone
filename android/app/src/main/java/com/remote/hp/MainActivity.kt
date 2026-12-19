@@ -33,6 +33,7 @@ class MainActivity : Activity() {
         run = Button(this).apply { text = "Jalankan Layanan"; setOnClickListener { starting = true; next() } }; add(run)
         stop = Button(this).apply { text = "Matikan Layanan"; setOnClickListener { stopService(Intent(this@MainActivity, ServerService::class.java)); refresh() } }; add(stop)
         add(Button(this).apply { text = "Izin tambahan (kamera, lokasi, galeri, file)"; setOnClickListener { askExtra() } })
+        add(Button(this).apply { text = "Aktifkan akses notifikasi (riwayat notif)"; setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } })
         link = TextView(this).apply {
             textSize = 16f; setPadding(0, 24, 0, 24)
             setOnClickListener {

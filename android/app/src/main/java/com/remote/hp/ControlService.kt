@@ -22,6 +22,7 @@ class ControlService : AccessibilityService() {
 
     private var stroke: StrokeDescription? = null
     private var active = false; private var busy = false; private var up = false
+    private var gen = 0; private var busySince = 0L
     private var lx = 0f; private var ly = 0f; private var tx = 0f; private var ty = 0f
 
     private fun px(c: JSONObject, k: String, max: Int) = (c.getDouble(k) * (max - 1)).toFloat().coerceAtLeast(0f)
@@ -50,9 +51,9 @@ class ControlService : AccessibilityService() {
                 getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(s)
                 val x = px(c, "x", s.x); val y = px(c, "y", s.y)
                 when (c.getString("p")) {
-                    "d" -> { active = true; up = false; stroke = null; lx = x; ly = y; tx = x; ty = y; dispatch() }
-                    "m" -> { tx = x; ty = y; if (!busy) dispatch() }
-                    "u" -> { tx = x; ty = y; up = true; if (!busy) dispatch() }
+                    "d" -> { gen++; busy = false; active = true; up = false; stroke = null; lx = x; ly = y; tx = x; ty = y; dispatch() }
+                    "m" -> { tx = x; ty = y; if (busy && System.currentTimeMillis() - busySince > 1000) busy = false; if (!busy) dispatch() }
+                    "u" -> { tx = x; ty = y; up = true; if (busy && System.currentTimeMillis() - busySince > 1000) busy = false; if (!busy) dispatch() }
                 }
             }
         }
@@ -63,15 +64,18 @@ class ControlService : AccessibilityService() {
         if (!active) return
         val path = Path().apply { moveTo(lx, ly); lineTo(tx, ty) }
         val last = up
+        val myGen = gen
         val s = stroke?.continueStroke(path, 0, 16, !last) ?: StrokeDescription(path, 0, 16, !last)
-        stroke = s; lx = tx; ly = ty; busy = true
-        dispatchGesture(GestureDescription.Builder().addStroke(s).build(), object : GestureResultCallback() {
+        stroke = s; lx = tx; ly = ty; busy = true; busySince = System.currentTimeMillis()
+        val sent = dispatchGesture(GestureDescription.Builder().addStroke(s).build(), object : GestureResultCallback() {
             override fun onCompleted(g: GestureDescription?) {
+                if (myGen != gen) return
                 busy = false
                 if (last) { active = false; stroke = null }
                 else if (up || tx != lx || ty != ly) dispatch()
             }
-            override fun onCancelled(g: GestureDescription?) { busy = false; active = false; stroke = null }
+            override fun onCancelled(g: GestureDescription?) { if (myGen != gen) return; busy = false; active = false; stroke = null }
         }, null)
+        if (!sent) { busy = false; active = false; stroke = null }
     }
 }

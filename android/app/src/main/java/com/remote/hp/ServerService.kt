@@ -32,6 +32,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.*
+import android.provider.Settings
 import android.view.Display
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Method
@@ -67,6 +68,9 @@ private val DEVICE_ID: String = (100000000..999999999).random().toString()
 
 // Hanya sumber yang boleh memanggil API sensitif (galeri, file) dari halaman web: alamat jaringan lokal.
 private val LAN_ORIGIN = Regex("""^http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(:\d+)?$""")
+
+// Endpoint ini SELALU meminta password aplikasi, walau saklar password umum dimatikan.
+private val STRICT = setOf("/api/notif", "/api/notifclear")
 
 // Menangkap live camera (Camera2) dalam format YUV lalu mengompres ke JPEG di sini.
 // Jauh lebih ringan dibanding meminta JPEG langsung dari sensor, jadi gambar lebih lancar.
@@ -213,7 +217,7 @@ class ServerService : Service() {
                 while (true) {
                     val f: ByteArray
                     synchronized(camLock) { while (camLatest == null) camLock.wait(); f = camLatest!!; camLatest = null }
-                    for (c in camClients) try { c.send(f) } catch (e: Exception) { camClients.remove(c) }
+                    for (c in camClients) c.offer(f)
                 }
             } catch (_: InterruptedException) {}
         }.also { it.start() }
@@ -278,7 +282,7 @@ class ServerService : Service() {
                 while (true) {
                     val f: ByteArray
                     synchronized(lock) { while (latest == null) lock.wait(); f = latest!!; latest = null }
-                    for (c in clients) try { c.send(f) } catch (e: Exception) { clients.remove(c) }
+                    for (c in clients) c.offer(f)
                 }
             } catch (_: InterruptedException) {}
         }.also { it.start() }
@@ -288,6 +292,7 @@ class ServerService : Service() {
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "remote:srv").apply { acquire() }
         startDiscovery()
         startLocation()
+        NotifStore.init(applicationContext)
         running = true
         Logs.add("Server berjalan di port $PORT")
         return START_NOT_STICKY
@@ -375,7 +380,7 @@ class ServerService : Service() {
             if (b == null || b.width != fw || b.height != img.height) {
                 b = Bitmap.createBitmap(fw, img.height, Bitmap.Config.ARGB_8888); bmp = b
                 meta = """{"t":"meta","w":${img.width},"h":${img.height},"fw":$fw}"""
-                for (c in clients) try { c.send(meta) } catch (_: Exception) {}
+                for (c in clients) c.offerMeta(meta)
             }
             b.copyPixelsFromBuffer(p.buffer)
             out.reset(); b.compress(Bitmap.CompressFormat.JPEG, 60, out)
@@ -418,6 +423,9 @@ class ServerService : Service() {
         if (ok) main.post { try { ControlService.instance?.run(JSONObject().put("a", "open").put("pkg", pkg)) } catch (_: Exception) {} }
         return newFixedLengthResponse(Status.OK, "application/json", """{"ok":$ok}""")
     }
+
+    private fun notifEnabled(): Boolean =
+        Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true
 
     private fun json(s: String): Response = newFixedLengthResponse(Status.OK, "application/json", s)
 
@@ -480,6 +488,7 @@ class ServerService : Service() {
                 s.method == Method.OPTIONS -> newFixedLengthResponse(Status.NO_CONTENT, "text/plain", "")
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
+                s.uri in STRICT && s.parameters["pw"]?.firstOrNull() != prefs.getString("pw", "") -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
                 s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
                 s.uri == "/api/gps" -> newFixedLengthResponse(Status.OK, "application/json", gpsJson())
@@ -494,6 +503,8 @@ class ServerService : Service() {
                 s.uri == "/api/url" -> urlResp(s)
                 s.uri == "/api/clip" -> if (s.method == Method.PUT) clipSet(s) else clipGet()
                 s.uri == "/api/wallpaper" -> wallpaperResp(s)
+                s.uri == "/api/notif" -> json(JSONObject().put("enabled", notifEnabled()).put("items", NotifStore.json()).toString())
+                s.uri == "/api/notifclear" -> { NotifStore.clear(); json("""{"ok":true}""") }
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
             // Izinkan halaman dari HP lain (daftar perangkat) memanggil API HP ini.
@@ -506,9 +517,45 @@ class ServerService : Service() {
 
     inner class Ws(h: IHTTPSession) : WebSocket(h) {
         private val mode = h.parameters["mode"]?.firstOrNull() ?: "screen"
+
+        // Setiap klien punya thread pengirim sendiri dengan slot "frame terbaru".
+        // Klien yang lambat atau macet hanya melewatkan frame miliknya, tidak menahan klien lain
+        // dan tidak menahan thread penangkap layar/kamera.
+        private val slot = Object()
+        @Volatile private var next: ByteArray? = null
+        @Volatile private var metaNext: String? = null
+        @Volatile private var pumpOn = false
+
+        fun offer(f: ByteArray) { synchronized(slot) { next = f; slot.notifyAll() } }
+        fun offerMeta(m: String) { synchronized(slot) { metaNext = m; slot.notifyAll() } }
+
+        private fun startPump() {
+            if (pumpOn) return
+            pumpOn = true
+            Thread {
+                try {
+                    while (pumpOn) {
+                        var m: String? = null
+                        var f: ByteArray? = null
+                        synchronized(slot) {
+                            while (pumpOn && next == null && metaNext == null) slot.wait()
+                            m = metaNext; metaNext = null
+                            f = next; next = null
+                        }
+                        m?.let { send(it) }
+                        f?.let { send(it) }
+                    }
+                } catch (_: Exception) {
+                    pumpOn = false; clients.remove(this@Ws); camClients.remove(this@Ws)
+                }
+            }.also { it.isDaemon = true; it.start() }
+        }
+
+        private fun stopPump() { pumpOn = false; synchronized(slot) { slot.notifyAll() } }
         override fun onOpen() {
             val pr = getSharedPreferences("c", 0)
             if (pr.getBoolean("pwOn", true) && handshakeRequest.parameters["pw"]?.firstOrNull() != pr.getString("pw", "")) { close(CloseCode.PolicyViolation, "pw", false); return }
+            startPump()
             if (mode == "cam") {
                 camClients.add(this); ensureCamStarted(); Logs.add("Klien live cam terhubung (${camClients.size})")
                 try { send("""{"t":"cam","rot":${Api.camRot(this@ServerService)}}"""); lastCam?.let { send(it) } } catch (_: IOException) {}
@@ -518,6 +565,7 @@ class ServerService : Service() {
             }
         }
         override fun onClose(c: CloseCode?, r: String?, remote: Boolean) {
+            stopPump()
             if (mode == "cam") { camClients.remove(this); maybeStopCam(); Logs.add("Klien live cam putus") }
             else { clients.remove(this); Logs.add("Klien layar putus") }
         }
@@ -526,7 +574,7 @@ class ServerService : Service() {
             try { val j = JSONObject(m.textPayload); main.post { try { ControlService.instance?.run(j) } catch (_: Exception) {} } } catch (_: Exception) {}
         }
         override fun onPong(p: WebSocketFrame?) {}
-        override fun onException(e: IOException?) { clients.remove(this); camClients.remove(this) }
+        override fun onException(e: IOException?) { stopPump(); clients.remove(this); camClients.remove(this) }
     }
 
     override fun onDestroy() {
