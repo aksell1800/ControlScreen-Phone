@@ -6,6 +6,7 @@ import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Intent
 import android.graphics.Path
 import android.net.Uri
+import android.os.SystemClock
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
@@ -14,10 +15,23 @@ import android.view.accessibility.AccessibilityEvent
 import org.json.JSONObject
 
 class ControlService : AccessibilityService() {
-    companion object { @Volatile var instance: ControlService? = null }
+    companion object {
+        @Volatile var instance: ControlService? = null
+        @Volatile var blockShowing = false
+        val snooze = HashMap<String, Long>()
+    }
     override fun onServiceConnected() { instance = this }
     override fun onDestroy() { instance = null; super.onDestroy() }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || blockShowing) return
+        val pkg = event.packageName?.toString() ?: return
+        val blocked = getSharedPreferences("c", 0).getStringSet("blocked", null) ?: return
+        if (pkg !in blocked || pkg in Api.unblockable(this)) return
+        if (SystemClock.elapsedRealtime() < (snooze[pkg] ?: 0L)) return
+        blockShowing = true
+        try { startActivity(Intent(this, BlockActivity::class.java).putExtra("pkg", pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)) }
+        catch (_: Exception) { blockShowing = false }
+    }
     override fun onInterrupt() {}
 
     private var stroke: StrokeDescription? = null

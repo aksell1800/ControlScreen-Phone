@@ -102,6 +102,13 @@ body.inv #tabs{display:none}
 .nrow b{display:block}.nrow .x{word-break:break-word}
 #nmsg{color:var(--mute)}
 #nclear.arm{background:#b3261e;color:#fff}
+.brow{display:flex;align-items:center;gap:10px;text-align:left;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink)}
+.brow .sw{margin-left:auto;width:42px;height:24px;border-radius:12px;background:var(--line);position:relative;flex:none}
+.brow .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
+.brow[aria-checked=true] .sw{background:#b3261e}
+.brow[aria-checked=true] .sw::after{left:21px}
+#blist{overflow:auto;display:flex;flex-direction:column;gap:6px;flex:1}
+#bmsg{color:var(--mute)}
 </style>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -128,6 +135,7 @@ body.inv #tabs{display:none}
 <symbol id="i-rot" viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v4h-4"/></symbol>
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 004 0"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </defs></svg>
 
@@ -157,6 +165,7 @@ body.inv #tabs{display:none}
     <button class="act" id="fm"><svg class="i ic2"><use href="#i-folder"/></svg>File Manager<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="applist"><svg class="i ic2"><use href="#i-apps"/></svg>Daftar App Terinstall<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="notif"><svg class="i ic2"><use href="#i-bell"/></svg>Riwayat Notifikasi<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
+    <button class="act" id="blk"><svg class="i ic2"><use href="#i-lock"/></svg>Blokir Aplikasi<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <div class="grp">Clipboard</div>
     <div class="box">
       <textarea id="clipt" rows="3" placeholder="Teks untuk dikirim ke clipboard HP" aria-label="Teks clipboard"></textarea>
@@ -214,6 +223,15 @@ body.inv #tabs{display:none}
     <button class="btn go" type="submit">Masuk</button>
     <button class="btn" type="button" id="gcancel">Batal</button>
   </form>
+</div>
+<div id="bp" class="panel">
+  <div class="ph"><button class="ib" id="bclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button><b>Blokir Aplikasi</b></div>
+  <div class="chips" role="group" aria-label="Fungsi tombol OK di HP">
+    <button class="chip sel" data-bm="home">OK: kembali ke Home</button><button class="chip" data-bm="allow">OK: lanjut pakai</button>
+  </div>
+  <input id="bq" placeholder="Cari aplikasi" aria-label="Cari aplikasi">
+  <div id="bmsg"></div>
+  <div id="blist"></div>
 </div>
 <div id="np" class="panel">
   <div class="ph"><button class="ib" id="nclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button><b>Riwayat Notifikasi</b><button class="ib" id="nclear" aria-label="Hapus riwayat"><svg class="i"><use href="#i-trash"/></svg></button></div>
@@ -492,6 +510,37 @@ $('#nclear').onclick=async()=>{
   clearTimeout(narm);narm=0;$('#nclear').classList.remove('arm');
   const j=await fetchNotif(npw,true);
   if(j&&j.ok){toast('Riwayat dihapus');const k=await fetchNotif(npw);if(k&&k!=='401')showNotif(k)}else toast('Gagal menghapus')};
+/* blokir aplikasi */
+let blocked=new Set(),bmode='home';
+const bcount=()=>{$('#bmsg').textContent=blocked.size?blocked.size+' aplikasi diblokir':'Belum ada aplikasi yang diblokir'};
+function markMode(){document.querySelectorAll('[data-bm]').forEach(x=>x.classList.toggle('sel',x.dataset.bm===bmode))}
+function renderBlock(){
+  const f=$('#bq').value.toLowerCase();bcount();
+  const list=apps.filter(a=>a.p!=='com.remote.hp'&&a.n.toLowerCase().includes(f))
+    .sort((x,y)=>(blocked.has(y.p)-blocked.has(x.p))||x.n.localeCompare(y.n));
+  $('#blist').replaceChildren(...list.map(a=>{
+    const b=document.createElement('button');b.className='brow';b.setAttribute('role','switch');b.setAttribute('aria-checked',blocked.has(a.p));
+    const n=document.createElement('span');n.textContent=a.n;
+    const sw=document.createElement('span');sw.className='sw';sw.setAttribute('aria-hidden','true');
+    b.append(n,sw);
+    b.onclick=async()=>{
+      const on=!blocked.has(a.p);
+      const j=await getJson('/api/block',{pkg:a.p,on:on?1:0});
+      if(!j.ok){toast(j.err||'Gagal mengubah blokir');return}
+      if(on)blocked.add(a.p);else blocked.delete(a.p);
+      b.setAttribute('aria-checked',on);bcount()};
+    return b}))}
+async function openBlock(){
+  $('#bp').classList.add('on');$('#bq').value='';$('#bmsg').textContent='Memuat...';$('#blist').replaceChildren();
+  if(!apps.length){const j=await getJson('/api/apps');if(j.err){$('#bmsg').textContent=j.err;return}apps=j}
+  const b=await getJson('/api/blocked');if(b.err){$('#bmsg').textContent=b.err;return}
+  blocked=new Set(b.list);bmode=b.mode;markMode();renderBlock()}
+$('#blk').onclick=openBlock;
+$('#bclose').onclick=()=>$('#bp').classList.remove('on');
+$('#bq').oninput=renderBlock;
+document.querySelectorAll('[data-bm]').forEach(x=>x.onclick=async()=>{
+  const j=await getJson('/api/blockmode',{m:x.dataset.bm});
+  if(j.ok){bmode=x.dataset.bm;markMode()}else toast('Gagal mengubah mode')});
 /* mulai */
 ensurePw(selfHost,'perangkat ini',true).then(ok=>{
   if(!ok){$('#cards').textContent='Password diperlukan. Muat ulang halaman.';return}

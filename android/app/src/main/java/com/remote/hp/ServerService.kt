@@ -424,6 +424,24 @@ class ServerService : Service() {
         return newFixedLengthResponse(Status.OK, "application/json", """{"ok":$ok}""")
     }
 
+    private fun blockedJson(): String {
+        val p = getSharedPreferences("c", 0)
+        return JSONObject().put("list", JSONArray((p.getStringSet("blocked", emptySet()) ?: emptySet()).toList()))
+            .put("mode", p.getString("blockMode", "home")).toString()
+    }
+
+    private fun blockResp(s: IHTTPSession): Response {
+        val pkg = s.parameters["pkg"]?.firstOrNull().orEmpty()
+        val on = s.parameters["on"]?.firstOrNull() == "1"
+        if (pkg.isEmpty()) return json("""{"ok":false,"err":"Paket kosong"}""")
+        if (on && pkg in Api.unblockable(this)) return json("""{"ok":false,"err":"Aplikasi ini tidak boleh diblokir (peluncur, telepon, atau sistem)"}""")
+        val p = getSharedPreferences("c", 0)
+        val set = HashSet<String>(p.getStringSet("blocked", emptySet()) ?: emptySet())
+        if (on) set.add(pkg) else set.remove(pkg)
+        p.edit().putStringSet("blocked", set).apply()
+        return json("""{"ok":true}""")
+    }
+
     private fun notifEnabled(): Boolean =
         Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true
 
@@ -505,6 +523,9 @@ class ServerService : Service() {
                 s.uri == "/api/wallpaper" -> wallpaperResp(s)
                 s.uri == "/api/notif" -> json(JSONObject().put("enabled", notifEnabled()).put("items", NotifStore.json()).toString())
                 s.uri == "/api/notifclear" -> { NotifStore.clear(); json("""{"ok":true}""") }
+                s.uri == "/api/blocked" -> json(blockedJson())
+                s.uri == "/api/block" -> blockResp(s)
+                s.uri == "/api/blockmode" -> { prefs.edit().putString("blockMode", if (s.parameters["m"]?.firstOrNull() == "allow") "allow" else "home").apply(); json("""{"ok":true}""") }
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
             // Izinkan halaman dari HP lain (daftar perangkat) memanggil API HP ini.

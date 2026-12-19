@@ -20,6 +20,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.telecom.TelecomManager
 import android.util.Size
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,6 +80,14 @@ object Api {
         return JSONObject().put("model", "$brand ${Build.MODEL}").put("android", Build.VERSION.RELEASE)
             .put("bat", lvl).put("chg", charging)
             .put("net", net).put("ssid", ssid).put("ip", ip() ?: "").toString()
+    }
+
+    // Aplikasi yang tidak boleh diblokir: app ini, sistem, peluncur (supaya tidak terjebak) dan aplikasi telepon.
+    fun unblockable(ctx: Context): Set<String> {
+        val s = mutableSetOf(ctx.packageName, "com.android.systemui", "android")
+        try { ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName?.let { s.add(it) } } catch (_: Exception) {}
+        try { ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage?.let { s.add(it) } } catch (_: Exception) {}
+        return s
     }
 
     // ---- Senter ----
