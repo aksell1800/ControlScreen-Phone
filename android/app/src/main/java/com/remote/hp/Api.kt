@@ -8,6 +8,10 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.camera2.CameraCharacteristics
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -19,6 +23,8 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.MediaStore
 import android.telecom.TelecomManager
 import android.util.Size
@@ -111,11 +117,12 @@ object Api {
         return """{"ok":true,"on":$torchOn}"""
     }
 
-    // Orientasi sensor kamera belakang, dipakai web untuk memutar gambar ke posisi tegak.
-    fun camRot(ctx: Context): Int = try {
+    // Orientasi sensor kamera, dipakai web untuk memutar gambar ke posisi tegak.
+    fun camRot(ctx: Context, front: Boolean = false): Int = try {
         val cm = ctx.getSystemService(CameraManager::class.java)
         val ids = cm.cameraIdList
-        val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK } ?: ids.first()
+        val want = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == want } ?: ids.first()
         cm.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
     } catch (_: Exception) { 90 }
 
@@ -180,5 +187,57 @@ object Api {
         val o = JSONObject().put("path", f.path).put("root", r.path).put("items", arr)
         if (f.path != r.path) o.put("parent", f.parent)
         return o.toString()
+    }
+}
+
+// Membunyikan HP dengan volume alarm maksimal (tetap bunyi walau mode senyap). Berhenti otomatis setelah 2 menit.
+object Ring {
+    @Volatile var on = false
+    private var mp: MediaPlayer? = null
+    private var oldVol = -1
+    private var app: Context? = null
+    private val h = Handler(Looper.getMainLooper())
+    private val auto = Runnable { stop() }
+
+    fun start(ctx: Context) {
+        app = ctx.applicationContext
+        h.post {
+            if (on) return@post
+            try {
+                val am = ctx.getSystemService(AudioManager::class.java)
+                oldVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+                val uri = RingtoneManager.getActualDefaultRingtoneUri(ctx, RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    setDataSource(ctx, uri)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                try { ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 300), 0)) } catch (_: Exception) {}
+                on = true
+                h.removeCallbacks(auto); h.postDelayed(auto, 120_000)
+                Logs.add("HP dibunyikan dari web")
+            } catch (e: Exception) { Logs.add("Gagal membunyikan HP: ${e.message}"); stop() }
+        }
+    }
+
+    fun stop() {
+        h.post {
+            h.removeCallbacks(auto)
+            try { mp?.stop() } catch (_: Exception) {}
+            try { mp?.release() } catch (_: Exception) {}
+            mp = null
+            app?.let { c ->
+                try { c.getSystemService(Vibrator::class.java)?.cancel() } catch (_: Exception) {}
+                if (oldVol >= 0) try { c.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, oldVol, 0) } catch (_: Exception) {}
+            }
+            oldVol = -1
+            if (on) Logs.add("Bunyi dihentikan")
+            on = false
+        }
     }
 }

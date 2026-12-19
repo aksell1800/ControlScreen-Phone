@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.*
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -32,8 +33,10 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.*
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Display
+import android.webkit.MimeTypeMap
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
@@ -74,7 +77,7 @@ private val STRICT = setOf("/api/notif", "/api/notifclear")
 
 // Menangkap live camera (Camera2) dalam format YUV lalu mengompres ke JPEG di sini.
 // Jauh lebih ringan dibanding meminta JPEG langsung dari sensor, jadi gambar lebih lancar.
-private class CameraCapturer(private val ctx: android.content.Context, private val onFrame: (ByteArray) -> Unit) {
+private class CameraCapturer(private val ctx: android.content.Context, private val front: Boolean, private val onFrame: (ByteArray) -> Unit) {
     private val cm = ctx.getSystemService(CameraManager::class.java)
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -90,7 +93,8 @@ private class CameraCapturer(private val ctx: android.content.Context, private v
         ht = HandlerThread("cam").also { it.start() }
         val handler = Handler(ht!!.looper)
         val ids = cm.cameraIdList
-        val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK } ?: ids.firstOrNull()
+        val want = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val id = ids.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == want } ?: ids.firstOrNull()
         if (id == null) { Logs.add("Kamera tidak ditemukan"); return }
         val sizes = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
         val size = sizes?.filter { it.width <= 960 && it.height <= 720 }?.maxByOrNull { it.width * it.height }
@@ -207,6 +211,7 @@ class ServerService : Service() {
     private val camLock = Object()
     @Volatile private var camLatest: ByteArray? = null
     private var camSender: Thread? = null
+    @Volatile private var camFront = false
 
     // Kamera hanya menyala saat ada yang menonton. Frame dikirim lewat thread sendiri
     // dengan pola "hanya frame terbaru" supaya klien lambat tidak membuat antrean dan lag.
@@ -221,40 +226,86 @@ class ServerService : Service() {
                 }
             } catch (_: InterruptedException) {}
         }.also { it.start() }
-        camCap = CameraCapturer(this) { jpg ->
-            lastCam = jpg
-            synchronized(camLock) { camLatest = jpg; camLock.notify() }
-        }.also { it.start() }
+        camCap = newCap().also { it.start() }
     }
+
+    private fun newCap() = CameraCapturer(this, camFront) { jpg ->
+        lastCam = jpg
+        synchronized(camLock) { camLatest = jpg; camLock.notify() }
+    }
+
     private fun maybeStopCam() {
-        if (camClients.isEmpty()) { camCap?.stop(); camCap = null; lastCam = null; camSender?.interrupt(); camSender = null; camLatest = null }
+        if (camClients.isEmpty()) { camCap?.stop(); camCap = null; lastCam = null; camSender?.interrupt(); camSender = null; camLatest = null; camFront = false }
+    }
+
+    // Ganti kamera depan/belakang tanpa memutus koneksi penonton.
+    private fun switchCam(front: Boolean) {
+        if (camClients.isEmpty() || camFront == front) return
+        camFront = front
+        camCap?.stop(); camCap = null; lastCam = null
+        camCap = newCap().also { it.start() }
+        val m = """{"t":"cam","rot":${Api.camRot(this, front)},"front":$front}"""
+        for (c in camClients) c.offerMeta(m)
     }
 
     // ---- GPS (lokal: hanya membaca lokasi perangkat tempat layanan ini berjalan) ----
+    // Pembaruan lokasi hanya dinyalakan saat web sedang menanyakan lokasi (dan mati sendiri 60 detik
+    // setelah permintaan terakhir) supaya baterai hemat. Listener didaftarkan walau GPS sedang mati,
+    // jadi begitu GPS dinyalakan, lokasi langsung terdeteksi tanpa perlu menjalankan ulang layanan.
     private var locMgr: LocationManager? = null
     @Volatile private var lastLoc: Location? = null
+    @Volatile private var locOn = false
+    private val locStopper = Runnable { stopLocation() }
     private val locListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) { lastLoc = location }
+        override fun onLocationChanged(location: Location) {
+            val c = lastLoc
+            // Jangan biarkan titik jaringan yang kurang akurat menimpa titik GPS yang baru.
+            if (c == null || location.provider == LocationManager.GPS_PROVIDER || location.time - c.time > 30_000 || location.accuracy <= c.accuracy) lastLoc = location
+        }
         @Deprecated("") override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
         override fun onProviderEnabled(p: String) {}
         override fun onProviderDisabled(p: String) {}
     }
-    private fun startLocation() {
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) { Logs.add("Izin lokasi belum diberikan"); return }
-        locMgr = getSystemService(LocationManager::class.java)
-        try {
-            for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-                if (locMgr?.isProviderEnabled(p) == true) {
-                    locMgr?.requestLocationUpdates(p, 5000L, 5f, locListener, main.looper)
-                    locMgr?.getLastKnownLocation(p)?.let { if (lastLoc == null || it.time > (lastLoc?.time ?: 0)) lastLoc = it }
-                }
-            }
-        } catch (e: SecurityException) { Logs.add("Izin lokasi ditolak") }
+
+    // Dipanggil dari thread server setiap ada permintaan lokasi.
+    private fun ensureLocation() {
+        main.removeCallbacks(locStopper)
+        main.postDelayed(locStopper, 60_000)
+        if (!locOn) main.post { startLocation() }
     }
-    private fun stopLocation() { try { locMgr?.removeUpdates(locListener) } catch (_: Exception) {} }
+
+    private fun startLocation() {
+        if (locOn || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val lm = getSystemService(LocationManager::class.java) ?: return
+        locMgr = lm
+        for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            try {
+                lm.requestLocationUpdates(p, 2000L, 0f, locListener, main.looper)
+                locOn = true
+                val k = lm.getLastKnownLocation(p)
+                val c = lastLoc
+                if (k != null && (c == null || k.time > c.time)) lastLoc = k
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopLocation() {
+        try { locMgr?.removeUpdates(locListener) } catch (_: Exception) {}
+        locOn = false
+    }
+
     private fun gpsJson(): String {
-        val l = lastLoc ?: return """{"ok":false}"""
-        return JSONObject().put("ok", true).put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy).put("time", l.time).toString()
+        ensureLocation()
+        val perm = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val enabled = try {
+            val lm = getSystemService(LocationManager::class.java)
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) { false }
+        val o = JSONObject().put("perm", perm).put("off", !enabled)
+        val l = lastLoc
+        if (l != null) o.put("ok", true).put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy).put("time", l.time)
+        else o.put("ok", false)
+        return o.toString()
     }
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -291,7 +342,6 @@ class ServerService : Service() {
         catch (e: IOException) { Logs.add("Gagal start server: ${e.message}"); stopSelf(); return START_NOT_STICKY }
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "remote:srv").apply { acquire() }
         startDiscovery()
-        startLocation()
         NotifStore.init(applicationContext)
         running = true
         Logs.add("Server berjalan di port $PORT")
@@ -424,6 +474,52 @@ class ServerService : Service() {
         return newFixedLengthResponse(Status.OK, "application/json", """{"ok":$ok}""")
     }
 
+    // Isi body PUT sebagai berkas sementara (untuk file besar, tidak dimuat ke memori).
+    private fun putFile(s: IHTTPSession): File? {
+        if (s.method != Method.PUT) return null
+        val files = HashMap<String, String>()
+        return try { s.parseBody(files); files["content"]?.let { File(it) } } catch (e: Exception) { null }
+    }
+
+    private fun uploadResp(s: IHTTPSession): Response {
+        val tmp = putFile(s) ?: return json("""{"ok":false,"err":"Isi file tidak terbaca"}""")
+        try {
+            val given = File(s.parameters["name"]?.firstOrNull().orEmpty()).name
+            var name = given.map { if (it in "\\/:*?\"<>|" || it < ' ') '_' else it }.joinToString("").take(120)
+            if (name.isBlank()) name = "file"
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+            val where: String
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Control Screen Phone")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                    ?: return json("""{"ok":false,"err":"Gagal membuat file di HP"}""")
+                contentResolver.openOutputStream(uri)?.use { out -> FileInputStream(tmp).use { it.copyTo(out) } }
+                cv.clear(); cv.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                contentResolver.update(uri, cv, null, null)
+                where = "Download/Control Screen Phone"
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                tmp.copyTo(File(dir, name), overwrite = true)
+                where = dir.path
+            }
+            Logs.add("File diterima: $name")
+            return json(JSONObject().put("ok", true).put("name", name).put("where", where).toString())
+        } catch (e: Exception) {
+            return json(JSONObject().put("ok", false).put("err", "Gagal menyimpan: ${e.message}").toString())
+        } finally { tmp.delete() }
+    }
+
+    private fun ringResp(s: IHTTPSession): Response {
+        val want = when (s.parameters["on"]?.firstOrNull()) { "1" -> true; "0" -> false; "toggle" -> !Ring.on; else -> Ring.on }
+        if (want != Ring.on) { if (want) Ring.start(this) else Ring.stop() }
+        return json("""{"ok":true,"on":$want}""")
+    }
+
     private fun blockedJson(): String {
         val p = getSharedPreferences("c", 0)
         return JSONObject().put("list", JSONArray((p.getStringSet("blocked", emptySet()) ?: emptySet()).toList()))
@@ -509,6 +605,7 @@ class ServerService : Service() {
                 s.uri in STRICT && s.parameters["pw"]?.firstOrNull() != prefs.getString("pw", "") -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
                 s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
+                s.uri == "/api/ping" -> json("""{"ok":true}""")
                 s.uri == "/api/gps" -> newFixedLengthResponse(Status.OK, "application/json", gpsJson())
                 s.uri == "/api/info" -> newFixedLengthResponse(Status.OK, "application/json", Api.info(this@ServerService))
                 s.uri == "/api/torch" -> newFixedLengthResponse(Status.OK, "application/json", Api.torch(this@ServerService, s.parameters["on"]?.firstOrNull()))
@@ -523,6 +620,8 @@ class ServerService : Service() {
                 s.uri == "/api/wallpaper" -> wallpaperResp(s)
                 s.uri == "/api/notif" -> json(JSONObject().put("enabled", notifEnabled()).put("items", NotifStore.json()).toString())
                 s.uri == "/api/notifclear" -> { NotifStore.clear(); json("""{"ok":true}""") }
+                s.uri == "/api/upload" -> uploadResp(s)
+                s.uri == "/api/ring" -> ringResp(s)
                 s.uri == "/api/blocked" -> json(blockedJson())
                 s.uri == "/api/block" -> blockResp(s)
                 s.uri == "/api/blockmode" -> { prefs.edit().putString("blockMode", if (s.parameters["m"]?.firstOrNull() == "allow") "allow" else "home").apply(); json("""{"ok":true}""") }
@@ -579,7 +678,7 @@ class ServerService : Service() {
             startPump()
             if (mode == "cam") {
                 camClients.add(this); ensureCamStarted(); Logs.add("Klien live cam terhubung (${camClients.size})")
-                try { send("""{"t":"cam","rot":${Api.camRot(this@ServerService)}}"""); lastCam?.let { send(it) } } catch (_: IOException) {}
+                try { send("""{"t":"cam","rot":${Api.camRot(this@ServerService, camFront)},"front":$camFront}"""); lastCam?.let { send(it) } } catch (_: IOException) {}
             } else {
                 clients.add(this); Logs.add("Klien layar terhubung (${clients.size})")
                 try { send(meta); last?.let { send(it) } } catch (_: IOException) {}
@@ -592,7 +691,11 @@ class ServerService : Service() {
         }
         override fun onMessage(m: WebSocketFrame) {
             m.setUnmasked()
-            try { val j = JSONObject(m.textPayload); main.post { try { ControlService.instance?.run(j) } catch (_: Exception) {} } } catch (_: Exception) {}
+            try {
+                val j = JSONObject(m.textPayload)
+                if (j.optString("a") == "cam") main.post { switchCam(j.optString("facing") == "front") }
+                else main.post { try { ControlService.instance?.run(j) } catch (_: Exception) {} }
+            } catch (_: Exception) {}
         }
         override fun onPong(p: WebSocketFrame?) {}
         override fun onException(e: IOException?) { stopPump(); clients.remove(this); camClients.remove(this) }
@@ -605,7 +708,7 @@ class ServerService : Service() {
         sender?.interrupt(); srv?.stop()
         display?.release(); reader?.close(); projection?.stop(); ht?.quitSafely()
         wake?.let { if (it.isHeld) it.release() }
-        ControlService.instance?.disableSelf()
+        Ring.stop()
         Logs.add("Layanan dimatikan")
         super.onDestroy()
     }

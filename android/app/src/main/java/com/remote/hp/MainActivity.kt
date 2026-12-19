@@ -34,6 +34,7 @@ class MainActivity : Activity() {
         stop = Button(this).apply { text = "Matikan Layanan"; setOnClickListener { stopService(Intent(this@MainActivity, ServerService::class.java)); refresh() } }; add(stop)
         add(Button(this).apply { text = "Izin tambahan (kamera, lokasi, galeri, file)"; setOnClickListener { askExtra() } })
         add(Button(this).apply { text = "Aktifkan akses notifikasi (riwayat notif)"; setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } })
+        add(Button(this).apply { text = "Matikan aksesibilitas (opsional)"; setOnClickListener { ControlService.instance?.disableSelf(); Toast.makeText(context, "Aksesibilitas dimatikan", Toast.LENGTH_SHORT).show() } })
         link = TextView(this).apply {
             textSize = 16f; setPadding(0, 24, 0, 24)
             setOnClickListener {
@@ -119,8 +120,13 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Aktifkan \"Control Screen Phone\" di Aksesibilitas", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
-            !ServerService.running ->
-                startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
+            !ServerService.running -> {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                // Android 14+: paksa "seluruh layar" supaya tidak ada pilihan "bagikan satu aplikasi".
+                val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                else mpm.createScreenCaptureIntent()
+                startActivityForResult(i, 1)
+            }
             else -> starting = false
         }
     }
