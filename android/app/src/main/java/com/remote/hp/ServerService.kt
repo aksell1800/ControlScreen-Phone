@@ -2,11 +2,14 @@ package com.remote.hp
 
 import android.Manifest
 import android.app.*
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -31,6 +34,7 @@ import android.net.wifi.WifiManager
 import android.os.*
 import android.view.Display
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
+import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import fi.iki.elonen.NanoHTTPD.newChunkedResponse
@@ -49,6 +53,8 @@ import java.io.IOException
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 object Logs {
     val lines = ArrayList<String>()
@@ -61,7 +67,6 @@ private val DEVICE_ID: String = (100000000..999999999).random().toString()
 
 // Hanya sumber yang boleh memanggil API sensitif (galeri, file) dari halaman web: alamat jaringan lokal.
 private val LAN_ORIGIN = Regex("""^http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(:\d+)?$""")
-private val SENSITIVE = setOf("/api/gallery", "/api/thumb", "/api/media", "/api/files", "/api/download")
 
 // Menangkap live camera (Camera2) dalam format YUV lalu mengompres ke JPEG di sini.
 // Jauh lebih ringan dibanding meminta JPEG langsung dari sensor, jadi gambar lebih lancar.
@@ -414,14 +419,67 @@ class ServerService : Service() {
         return newFixedLengthResponse(Status.OK, "application/json", """{"ok":$ok}""")
     }
 
+    private fun json(s: String): Response = newFixedLengthResponse(Status.OK, "application/json", s)
+
+    // Isi body PUT disimpan NanoHTTPD ke berkas sementara; dibaca lalu dihapus.
+    private fun putBody(s: IHTTPSession): ByteArray? {
+        if (s.method != Method.PUT) return null
+        val files = HashMap<String, String>()
+        return try {
+            s.parseBody(files)
+            val f = files["content"]?.let { File(it) } ?: return null
+            try { f.readBytes() } finally { f.delete() }
+        } catch (e: Exception) { null }
+    }
+
+    private fun clipSet(s: IHTTPSession): Response {
+        val body = putBody(s) ?: return json("""{"ok":false,"err":"Gunakan PUT dengan isi teks"}""")
+        val text = String(body, Charsets.UTF_8)
+        main.post { try { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Control Screen Phone", text)) } catch (_: Exception) {} }
+        return json("""{"ok":true}""")
+    }
+
+    private fun clipGet(): Response {
+        val inst = ControlService.instance ?: return json("""{"ok":false,"err":"Aksesibilitas belum aktif di HP itu"}""")
+        val latch = CountDownLatch(1)
+        ClipHolder.text = null; ClipHolder.latch = latch
+        main.post { try { inst.startActivity(Intent(inst, ClipActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { latch.countDown() } }
+        latch.await(2500, TimeUnit.MILLISECONDS)
+        val t = ClipHolder.text
+        return json(JSONObject().put("ok", t != null).put("text", t ?: "")
+            .put("err", if (t == null) "Gagal membaca clipboard. Pastikan izin tampil di atas aplikasi lain aktif." else "").toString())
+    }
+
+    private fun urlResp(s: IHTTPSession): Response {
+        val u = s.parameters["u"]?.firstOrNull()?.trim().orEmpty()
+        if (u.isEmpty()) return json("""{"ok":false,"err":"Alamat kosong"}""")
+        val ok = ControlService.instance != null
+        if (ok) main.post { try { ControlService.instance?.run(JSONObject().put("a", "url").put("u", u)) } catch (_: Exception) {} }
+        return json("""{"ok":$ok}""")
+    }
+
+    private fun wallpaperResp(s: IHTTPSession): Response {
+        val body = putBody(s) ?: return json("""{"ok":false,"err":"Gunakan PUT dengan isi gambar"}""")
+        val bmp = BitmapFactory.decodeByteArray(body, 0, body.size) ?: return json("""{"ok":false,"err":"Gambar tidak valid"}""")
+        val flags = when (s.parameters["which"]?.firstOrNull()) {
+            "home" -> WallpaperManager.FLAG_SYSTEM
+            "lock" -> WallpaperManager.FLAG_LOCK
+            else -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
+        }
+        return try {
+            WallpaperManager.getInstance(this).setBitmap(bmp, null, true, flags)
+            json("""{"ok":true}""")
+        } catch (e: Exception) { json(JSONObject().put("ok", false).put("err", "Gagal mengganti wallpaper: ${e.message}").toString()) }
+    }
+
     inner class Srv : NanoWSD(PORT) {
         override fun serveHttp(s: IHTTPSession): Response {
             val prefs = getSharedPreferences("c", 0)
             val ok = !prefs.getBoolean("pwOn", true) || s.parameters["pw"]?.firstOrNull() == prefs.getString("pw", "")
             val resp = when {
+                s.method == Method.OPTIONS -> newFixedLengthResponse(Status.NO_CONTENT, "text/plain", "")
                 s.uri == "/" -> newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", File(filesDir, "web/index.html").readText())
                 !ok -> newFixedLengthResponse(Status.UNAUTHORIZED, "text/plain", "password salah")
-                s.uri in SENSITIVE && !prefs.getBoolean("pwOn", true) -> newFixedLengthResponse(Status.FORBIDDEN, "text/plain", "Aktifkan password untuk fitur ini")
                 s.uri == "/api/apps" -> newFixedLengthResponse(Status.OK, "application/json", apps())
                 s.uri == "/api/devices" -> newFixedLengthResponse(Status.OK, "application/json", devicesJson())
                 s.uri == "/api/gps" -> newFixedLengthResponse(Status.OK, "application/json", gpsJson())
@@ -433,11 +491,14 @@ class ServerService : Service() {
                 s.uri == "/api/media" -> mediaResp(s)
                 s.uri == "/api/files" -> newFixedLengthResponse(Status.OK, "application/json", Api.files(s.parameters["path"]?.firstOrNull()))
                 s.uri == "/api/download" -> downloadResp(s)
+                s.uri == "/api/url" -> urlResp(s)
+                s.uri == "/api/clip" -> if (s.method == Method.PUT) clipSet(s) else clipGet()
+                s.uri == "/api/wallpaper" -> wallpaperResp(s)
                 else -> newFixedLengthResponse(Status.NOT_FOUND, "text/plain", "404")
             }
             // Izinkan halaman dari HP lain (daftar perangkat) memanggil API HP ini.
             val origin = s.headers["origin"]
-            if (origin != null && LAN_ORIGIN.matches(origin)) { resp.addHeader("Access-Control-Allow-Origin", origin); resp.addHeader("Vary", "Origin") }
+            if (origin != null && LAN_ORIGIN.matches(origin)) { resp.addHeader("Access-Control-Allow-Origin", origin); resp.addHeader("Vary", "Origin"); resp.addHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS"); resp.addHeader("Access-Control-Allow-Headers", "Content-Type") }
             return resp
         }
         override fun openWebSocket(h: IHTTPSession): WebSocket = Ws(h)

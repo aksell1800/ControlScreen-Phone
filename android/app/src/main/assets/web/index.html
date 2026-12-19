@@ -85,6 +85,17 @@ body.inv #tabs{display:none}
 #sheet.on{display:flex}
 #sheet a{color:var(--go);font-weight:600}
 #toast{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;display:none;z-index:9;max-width:90vw;text-align:center}
+[hidden]{display:none!important}
+#gate{z-index:10;align-items:center;justify-content:center}
+.box{display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--card);border:1px solid var(--line);border-radius:16px}
+.box textarea,.box input[type=url],#gate input{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--ink);width:100%}
+.two{display:flex;gap:8px}.two .btn{flex:1}
+.btn{padding:11px 14px;border-radius:10px;border:1px solid var(--ink);background:#fff;color:var(--ink)}
+.btn.go{background:var(--go);border-color:var(--go);color:#fff}
+.chips{display:flex;gap:6px}
+.chip{flex:1;padding:8px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink)}
+.chip.sel{background:var(--ink);color:#fff;border-color:var(--ink)}
+#wpv{max-height:200px;max-width:100%;object-fit:contain;border-radius:10px;align-self:center}
 </style>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -137,6 +148,26 @@ body.inv #tabs{display:none}
     <button class="act" id="gal"><svg class="i ic2"><use href="#i-img"/></svg>Lihat Galeri<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="fm"><svg class="i ic2"><use href="#i-folder"/></svg>File Manager<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
     <button class="act" id="applist"><svg class="i ic2"><use href="#i-apps"/></svg>Daftar App Terinstall<svg class="i" style="margin-left:auto;color:var(--mute)"><use href="#i-chev-r"/></svg></button>
+    <div class="grp">Clipboard</div>
+    <div class="box">
+      <textarea id="clipt" rows="3" placeholder="Teks untuk dikirim ke clipboard HP" aria-label="Teks clipboard"></textarea>
+      <div class="two"><button class="btn" id="clipset">Kirim ke HP</button><button class="btn" id="clipget">Ambil dari HP</button></div>
+    </div>
+    <div class="grp">Buka web di HP</div>
+    <div class="box">
+      <input id="urlin" type="url" inputmode="url" placeholder="contoh: google.com" aria-label="Alamat web">
+      <button class="btn go" id="urlgo">Buka di HP</button>
+    </div>
+    <div class="grp">Ganti wallpaper</div>
+    <div class="box">
+      <div class="chips" role="group" aria-label="Target wallpaper">
+        <button class="chip sel" data-wp="both">Keduanya</button><button class="chip" data-wp="home">Utama</button><button class="chip" data-wp="lock">Kunci</button>
+      </div>
+      <input id="wpfile" type="file" accept="image/*" hidden>
+      <button class="btn" id="wppick">Pilih gambar</button>
+      <img id="wpv" alt="Pratinjau wallpaper" hidden>
+      <button class="btn go" id="wpgo" hidden>Terapkan di HP</button>
+    </div>
   </div>
   <div id="bar">
     <div class="row scr">
@@ -166,6 +197,15 @@ body.inv #tabs{display:none}
   <button id="t-cam"><svg class="i"><use href="#i-cam"/></svg>Live Cam</button>
 </nav>
 
+<div id="gate" class="panel">
+  <form id="gform" style="display:flex;flex-direction:column;gap:12px;width:min(100%,360px)">
+    <h1 id="gtitle" style="margin:0;font-size:22px">Masukkan password</h1>
+    <input id="gpw" type="password" autocomplete="off" placeholder="Password" aria-label="Password">
+    <div id="gerr" role="alert" style="color:#b3261e;min-height:1.2em"></div>
+    <button class="btn go" type="submit">Masuk</button>
+    <button class="btn" type="button" id="gcancel">Batal</button>
+  </form>
+</div>
 <div id="apps" class="panel">
   <div class="ph"><button class="ib" id="aclose" aria-label="Tutup"><svg class="i"><use href="#i-chev-l"/></svg></button><b>Aplikasi</b></div>
   <input id="q" placeholder="Cari aplikasi (ketuk untuk membuka di HP)">
@@ -197,17 +237,26 @@ function mkIcon(id){const n='http://www.w3.org/2000/svg',s=document.createElemen
 function api(path,params={}){return `http://${cur.host}${path}?`+new URLSearchParams({pw:pwOf[cur.host]??'',...params})}
 async function getJson(path,params){
   try{const r=await fetch(api(path,params));
-    if(r.status===403)return{err:'Aktifkan password di app HP itu untuk memakai fitur ini.'};
+    if(r.status===401){toast('Password berubah di HP itu. Muat ulang halaman.');return{err:'Password salah atau berubah.'}}
     if(!r.ok)return{err:'Gagal ('+r.status+')'};return await r.json()}
   catch(e){return{err:'Tidak bisa menjangkau perangkat.'}}}
 async function tryAuth(h,pw){try{const r=await fetch(`http://${h}/api/gps?`+new URLSearchParams({pw}));return r.ok}catch(e){return null}}
-async function ensurePw(h,name){
+/* Dialog password di dalam halaman (tanpa prompt bawaan browser) */
+function askPw(title,err,canCancel){return new Promise(res=>{
+  $('#gtitle').textContent=title;$('#gerr').textContent=err||'';$('#gpw').value='';$('#gcancel').hidden=!canCancel;
+  $('#gate').classList.add('on');setTimeout(()=>$('#gpw').focus(),50);
+  const done=v=>{$('#gate').classList.remove('on');$('#gform').onsubmit=null;$('#gcancel').onclick=null;res(v)};
+  $('#gform').onsubmit=e=>{e.preventDefault();done($('#gpw').value)};
+  $('#gcancel').onclick=()=>done(null)})}
+async function ensurePw(h,name,isSelf){
   if(pwOf[h]!==undefined)return true;
-  let pw=sessionStorage.pw||'';
-  for(;;){const ok=await tryAuth(h,pw);
+  let pw=sessionStorage['pw:'+h]??'',err='';
+  for(;;){
+    const ok=await tryAuth(h,pw);
     if(ok===null){toast('Tidak bisa menjangkau '+name);return false}
-    if(ok){pwOf[h]=pw;if(h===selfHost)sessionStorage.pw=pw;return true}
-    pw=prompt('Password '+name);if(pw===null)return false}}
+    if(ok){pwOf[h]=pw;sessionStorage['pw:'+h]=pw;return true}
+    const v=await askPw(isSelf?'Masukkan password':'Password '+name,err,!isSelf);
+    if(v===null)return false;pw=v;err='Password salah'}}
 /* ---------- Home: daftar perangkat ---------- */
 function renderCards(){
   const box=$('#cards');
@@ -229,7 +278,7 @@ for(const k in TT)$('#t-'+k).onclick=()=>setTab(k);
 function showView(v){$('#list').classList.toggle('on',v==='list');$('#viewer').classList.toggle('on',v==='viewer');document.body.classList.toggle('inv',v==='viewer')}
 function loading(on,txt){$('#load').classList.toggle('off',!on);if(txt)$('#ltxt').textContent=txt}
 async function openDev(d){
-  if(!await ensurePw(d.host,d.name))return;
+  if(!await ensurePw(d.host,d.name,false))return;
   cur=d;apps=[];meta=null;camRot=null;$('#dname').textContent=d.name;$('#viewer').dataset.mode=tab;
   showView('viewer');
   if(tab==='ctl')startCtl();else connect()}
@@ -316,7 +365,7 @@ async function loadInfo(){
   const j=await getJson('/api/info');if(cur!==my)return;
   if(j.err){$('#i-model').textContent='Gagal memuat';return}
   $('#i-model').textContent=j.model;$('#i-model2').textContent='Android '+j.android;
-  $('#i-bat').textContent=j.bat+'%';$('#i-bat2').textContent=j.chg?'Sedang mengisi daya':'Tidak mengisi daya';$('#bbar2').style.width=j.bat+'%';
+  const bt=j.bat>=0;$('#i-bat').textContent=bt?j.bat+'%':'Tidak tersedia';$('#i-bat2').textContent=bt?(j.chg?'Sedang mengisi daya':'Tidak mengisi daya'):'';$('#bbar2').style.width=bt?j.bat+'%':'0';
   $('#i-net').textContent=j.net+(j.ssid?' - '+j.ssid:'');$('#i-net2').textContent=j.ip?('IP '+j.ip):'';
   const t=await getJson('/api/torch');if(cur===my&&t.ok)setTorch(t.on)}
 $('#torch').onclick=async()=>{const j=await getJson('/api/torch',{on:'toggle'});if(j.ok)setTorch(j.on);else toast(j.err||'Senter tidak tersedia')};
@@ -360,8 +409,33 @@ function downloadFile(p){const a=document.createElement('a');a.href=api('/api/do
 $('#fm').onclick=()=>{$('#fp').classList.add('on');loadDir('')};
 $('#fup').onclick=()=>fcur&&fcur.parent&&loadDir(fcur.parent);
 $('#fclose').onclick=()=>$('#fp').classList.remove('on');
+/* clipboard */
+$('#clipset').onclick=async()=>{const t=$('#clipt').value;if(!t){toast('Isi teks dulu');return}
+  try{const r=await fetch(api('/api/clip'),{method:'PUT',body:t,headers:{'Content-Type':'text/plain;charset=utf-8'}});const j=await r.json();toast(j.ok?'Terkirim ke clipboard HP':'Gagal mengirim')}
+  catch(e){toast('Gagal mengirim')}};
+$('#clipget').onclick=async()=>{toast('Membaca clipboard HP...');const j=await getJson('/api/clip');
+  if(j.err||!j.ok){toast(j.err||'Gagal membaca clipboard');return}
+  $('#clipt').value=j.text;toast(j.text?'Clipboard HP dimuat':'Clipboard HP kosong')};
+/* buka web */
+$('#urlgo').onclick=async()=>{const u=$('#urlin').value.trim();if(!u){toast('Isi alamat web dulu');return}
+  const j=await getJson('/api/url',{u});toast(j.ok?'Dibuka di HP':(j.err||'Gagal. Pastikan aksesibilitas aktif di HP itu.'))};
+$('#urlin').onkeydown=e=>{if(e.key==='Enter')$('#urlgo').click()};
+/* wallpaper (gambar diperkecil di browser dulu, maksimal 2160 px) */
+let wpBlob=null,wpWhich='both';
+document.querySelectorAll('[data-wp]').forEach(b=>b.onclick=()=>{wpWhich=b.dataset.wp;document.querySelectorAll('[data-wp]').forEach(x=>x.classList.toggle('sel',x===b))});
+$('#wppick').onclick=()=>$('#wpfile').click();
+$('#wpfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  try{const bmp=await createImageBitmap(f),sc=Math.min(1,2160/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');
+    c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close();
+    wpBlob=await new Promise(r=>c.toBlob(r,'image/jpeg',.92));
+    const v=$('#wpv');v.src=URL.createObjectURL(wpBlob);v.hidden=false;$('#wpgo').hidden=false}
+  catch(err){toast('Gambar tidak bisa dibuka')}};
+$('#wpgo').onclick=async()=>{if(!wpBlob)return;toast('Mengirim wallpaper...');
+  try{const r=await fetch(api('/api/wallpaper',{which:wpWhich}),{method:'PUT',body:wpBlob,headers:{'Content-Type':'image/jpeg'}});
+    const j=await r.json();toast(j.ok?'Wallpaper diganti':(j.err||'Gagal mengganti wallpaper'))}
+  catch(e){toast('Gagal mengirim wallpaper')}};
 /* mulai */
-ensurePw(selfHost,'perangkat ini').then(ok=>{
+ensurePw(selfHost,'perangkat ini',true).then(ok=>{
   if(!ok){$('#cards').textContent='Password diperlukan. Muat ulang halaman.';return}
   poll();setInterval(poll,3000)});
 </script></html>

@@ -40,20 +40,35 @@ object Api {
     } catch (_: Exception) { null }
 
     fun info(ctx: Context): String {
-        val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val lvl = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val st = bi?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
-        val cm = ctx.getSystemService(ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        val net = when {
-            caps == null -> "Tidak terhubung"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Seluler"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            else -> "Lainnya"
-        }
+        // Level baterai: tanya langsung ke BatteryManager (andal di Android baru), siaran sticky hanya cadangan.
+        var lvl = -1
+        var charging = false
+        try {
+            val bm = ctx.getSystemService(BatteryManager::class.java)
+            val c = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (c in 0..100) lvl = c
+            charging = bm.isCharging
+        } catch (_: Exception) {}
+        if (lvl < 0) try {
+            val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val l = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val sc = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            if (l >= 0 && sc > 0) lvl = l * 100 / sc
+            val st = bi?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            charging = charging || st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+        } catch (_: Exception) {}
+        var net = "Tidak diketahui"
+        try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            net = when {
+                caps == null -> "Tidak terhubung"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Seluler"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                else -> "Lainnya"
+            }
+        } catch (_: Exception) {}
         var ssid = ""
         if (net == "Wi-Fi") try {
             @Suppress("DEPRECATION")
@@ -62,7 +77,7 @@ object Api {
         } catch (_: Exception) {}
         val brand = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         return JSONObject().put("model", "$brand ${Build.MODEL}").put("android", Build.VERSION.RELEASE)
-            .put("bat", if (lvl >= 0) lvl * 100 / scale else 0).put("chg", charging)
+            .put("bat", lvl).put("chg", charging)
             .put("net", net).put("ssid", ssid).put("ip", ip() ?: "").toString()
     }
 

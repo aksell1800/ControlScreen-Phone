@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Intent
 import android.graphics.Path
+import android.net.Uri
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
@@ -36,6 +37,13 @@ class ControlService : AccessibilityService() {
                 AudioManager.FLAG_SHOW_UI)
             "open" -> packageManager.getLaunchIntentForPackage(c.getString("pkg"))
                 ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { startActivity(it) }
+            "url" -> {
+                var u = c.optString("u").trim()
+                if (u.isNotEmpty()) {
+                    if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(u)) u = "https://$u"
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                }
+            }
             "touch" -> {
                 val s = Point()
                 @Suppress("DEPRECATION")
